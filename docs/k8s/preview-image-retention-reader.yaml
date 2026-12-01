@@ -1,0 +1,58 @@
+# Apply only to the dedicated preview cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: image-retention-reader
+  namespace: github-deploy-locks
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: image-retention-reader
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "replicationcontrollers", "secrets"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: image-retention-reader
+subjects:
+  - kind: ServiceAccount
+    name: image-retention-reader
+    namespace: github-deploy-locks
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: image-retention-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: image-retention-lock
+  namespace: github-deploy-locks
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: image-retention-lock
+  namespace: github-deploy-locks
+subjects:
+  - kind: ServiceAccount
+    name: image-retention-reader
+    namespace: github-deploy-locks
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: image-retention-lock

@@ -103,7 +103,7 @@ Edit `.env.local` with your configuration. See the [Configuration](#configuratio
 
 ## Configuration
 
-Environment variables are validated at runtime using Zod schemas in `src/lib/env.ts`. Access them via `import { env } from '@/lib/env'`.
+Use `env` from `@/lib/env` for validated server configuration and `publicEnv` from `@/lib/public-env` for browser configuration. Set public values before running `next build`.
 
 ### Client Variables (browser-safe, `NEXT_PUBLIC_` prefix)
 
@@ -120,6 +120,7 @@ Environment variables are validated at runtime using Zod schemas in `src/lib/env
 | `API_URL` | `string` (optional) | — | Server-side API endpoint |
 | `API_SECRET` | `string` (optional, min 32 chars) | — | Server-side API authentication key |
 | `API_TIMEOUT` | `string` → `number` (positive) | `10000` | API request timeout in milliseconds |
+| `METRICS_ENABLED` | `true or false` | `true` | Starts the dedicated Prometheus listener and collectors |
 | `METRICS_PORT` | `string` → `number` (1-65535) | `9464` | Port for the Prometheus metrics server started by `src/instrumentation.ts` |
 | `METRICS_PATH` | `string` (must start with `/`) | `/metrics` | HTTP path served by the Prometheus metrics server |
 
@@ -309,9 +310,9 @@ git commit -m "docs: update readme with setup instructions"
 
 ### Security
 
-- Per-request nonce-based CSP generated in `src/proxy.ts` — production builds carry no `unsafe-inline` / `unsafe-eval` for scripts or styles; development adds `'unsafe-eval'` to `script-src` and `'unsafe-inline'` to `style-src` to allow Turbopack HMR
+- Per-request nonce-based CSP generated in `src/proxy.ts` — production scripts use a nonce with no `unsafe-eval`. Styles allow `'unsafe-inline'` for runtime-styling libraries. Development enables `'unsafe-eval'` for React diagnostics
 - Comprehensive security headers (CSP, HSTS, X-Frame-Options, Permissions-Policy, etc.) attached by the proxy on every request
-- Runtime env resolution: `src/lib/csp.ts` reads `process.env.API_URL` (invoked by the proxy on every request) so Kubernetes-injected values flow into the CSP `connect-src` without rebuilding the image
+- Runtime env resolution lets the proxy add the configured `API_URL` to CSP `connect-src` without rebuilding the image
 - Environment variable validation with Zod at startup
 - HTTPS-only image loading and upgrade-insecure-requests
 - **Trivy** security scanner for vulnerability detection in dependencies, containers, and IaC
@@ -356,8 +357,8 @@ Configured in `src/proxy.ts` to protect against common web vulnerabilities. The 
 **Content Security Policy directives (built in `src/lib/csp.ts`):**
 
 - `default-src 'self'` — Only load resources from your domain
-- `script-src 'self' 'nonce-{nonce}'` (production) — Allows only same-origin scripts carrying the per-request nonce. Development adds `'unsafe-eval'` for React's dev-mode callstack reconstruction.
-- `style-src 'self' 'nonce-{nonce}'` (production) — Allows only same-origin styles carrying the per-request nonce. Development uses `'unsafe-inline'` (browsers ignore `'unsafe-inline'` when a nonce is also present, so the nonce is dropped from `style-src` in dev) to permit Turbopack's HMR overlay styles.
+- `script-src 'self' 'nonce-{nonce}'` (production) — Allows same-origin scripts and scripts carrying the per-request nonce. Development adds `'unsafe-eval'` for React's dev-mode callstack reconstruction.
+- `style-src 'self' 'unsafe-inline'` allows runtime-injected styles from components and the development overlay.
 - `img-src 'self' data: https:` — Images from your domain, data URIs, or HTTPS sources
 - `font-src 'self' data:` — Fonts from your domain or data URIs
 - `connect-src 'self' [{API_URL}]` — API calls to your domain; the runtime `API_URL` is appended when set
@@ -405,9 +406,9 @@ This template includes GitHub Actions workflows for:
 - **CI Pipeline** (`ci.yml`) — Runs on push to any branch: lint, test, knip, security scan, Docker build/push, then routes to the appropriate deploy workflow (feature, staging, or staging → production)
 - **Staging deployment** (`staging-deploy.yml`) — Deployed automatically as part of the CI pipeline after a successful main-branch push
 - **Production deployment** (`production-deploy.yml`) — Triggered by the CI pipeline after staging succeeds; gated by the `production` GitHub Environment and requires manual approval before it can run
-- **Production rollback** (`production-rollback.yml`) — Manual rollback to previous production deployment
-- **Staging rollback** (`staging-rollback.yml`) — Manual rollback to previous staging deployment
-- **Feature branch deployment** (`feature-deploy.yml`) — Automatic preview deployments for non-main branches
+- **Production rollback** (`production-rollback.yml`) — Manual rollback to a verified Helm revision with an available pinned image digest
+- **Staging rollback** (`staging-rollback.yml`) — Manual rollback to a verified Helm revision with an available pinned image digest
+- **Feature branch deployment** (`feature-deploy.yml`) — Preview deployments for non-main branches after preview infrastructure is enabled
 - **Feature cleanup** (`feature-cleanup.yml`) — Auto-cleanup when feature branches are deleted
 - **Image cleanup** (`image-cleanup.yml`) — Weekly cleanup of old container images (Sundays 2 AM UTC)
 
@@ -417,26 +418,22 @@ The template uses reusable workflows to reduce code duplication:
 
 - **`reusable-build.yml`** — Shared build, lint, test, knip, and Trivy security scanning
 - **`reusable-docker.yml`** — Multi-platform Docker build and push to GHCR with caching
-- **`reusable-security-scan.yml`** — Docker image security scanning (CRITICAL + HIGH severity)
+- **`reusable-security-scan.yml`** — Blocks high and critical vulnerabilities on both published Linux architectures. Deployments pin the scanned image index digest
 
 #### Container Image Cleanup
 
-The `image-cleanup.yml` workflow automatically manages GHCR storage:
-
-- **Production images** (`main-*` tags): Keeps latest 3 versions
-- **Feature branch images**: Keeps images from the last 7 days
-- **`latest` tag**: Always protected, never deleted
-- **Untagged images**: Always deleted immediately
+[Configure registry retention](docs/cloudflare-github-setup.md#registry-retention)
+to enable weekly pruning of old commit-tagged versions. Cleanup checks stable
+and preview workloads and Helm history before deleting versions.
 
 #### Feature Branch Deployments
 
-Each feature branch gets automatic preview deployment:
-
-- Preview URL format: `https://{branch-name}-dev-{repo-name}.{domain}`
-- Deploys to separate Kubernetes namespace: `nextjs-{branch-name}`
-- Kubernetes allocates an available NodePort for each feature Service. CI reads it for Cloudflare.
-- Cloudflare Tunnel routes and DNS records are automatically created/updated
-- Cleanup automatically triggered when feature branch is deleted
+Feature branches deploy to a dedicated preview cluster, tunnel, and DNS zone.
+GitHub Actions reports the generated hostname and release. Kubernetes allocates
+the preview NodePort. Branch deletion removes the tunnel route and DNS before
+releasing that port. Follow [Preview isolation](docs/preview-isolation.md) and
+configure [protected stable environments](docs/cloudflare-github-setup.md#-part-3-github-environments)
+before running the deploy workflows.
 
 #### Kubernetes & Helm
 

@@ -6,6 +6,7 @@ import { ThemeProvider } from '@/components/providers/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
 // Side-effect import. Loading the module validates the environment at startup.
 import '@/lib/env';
+import '@/lib/public-env';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',

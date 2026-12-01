@@ -5,7 +5,7 @@
 ARG BUN_VERSION=1.4.2
 ARG DHI_BUN_TAG=1.4
 
-FROM dhi.io/bun:${DHI_BUN_TAG}-debian-dev AS builder
+FROM dhi.io/bun:${DHI_BUN_TAG}-alpine-dev AS builder
 WORKDIR /app
 
 # Install all dependencies including dev dependencies for build
@@ -19,7 +19,7 @@ COPY . .
 RUN bun run build
 
 # Stage 2: Runner
-FROM dhi.io/bun:${DHI_BUN_TAG}-debian AS runner
+FROM dhi.io/bun:${DHI_BUN_TAG}-alpine AS runner
 
 # Metadata arguments. BUN_VERSION is redeclared because an ARG set before the
 # first FROM goes out of scope inside a build stage.
@@ -37,7 +37,7 @@ LABEL org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.title="Next.js Frontend Template" \
       org.opencontainers.image.description="Production-ready Next.js application" \
-      org.opencontainers.image.base.name="dhi.io/bun:${DHI_BUN_TAG}-debian"
+      org.opencontainers.image.base.name="dhi.io/bun:${DHI_BUN_TAG}-alpine"
 
 WORKDIR /app
 

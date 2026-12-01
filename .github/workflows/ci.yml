@@ -43,7 +43,10 @@ jobs:
     with:
       bun_version: ${{ needs.extract-bun-version.outputs.bun_version }}
       platforms: linux/amd64,linux/arm64
-    secrets: inherit
+      image_name: ${{ github.ref == 'refs/heads/main' && github.repository || format('{0}-preview', github.repository) }}
+    secrets:
+      DHI_REGISTRY_USERNAME: ${{ secrets.DHI_REGISTRY_USERNAME }}
+      DHI_REGISTRY_PASSWORD: ${{ secrets.DHI_REGISTRY_PASSWORD }}
 
   security-scan:
     name: Security Scan
@@ -51,15 +54,16 @@ jobs:
     permissions:
       contents: read
       packages: read
-      security-events: write
     uses: ./.github/workflows/reusable-security-scan.yml
     with:
-      image_tag: ${{ needs.docker.outputs.image_tag }}
-    secrets: inherit
+      image_name: ${{ needs.docker.outputs.image_name }}
+      image_digest: ${{ needs.docker.outputs.image_digest }}
 
   deploy-feature:
     name: Deploy Feature Branch
-    if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+    if: |
+      startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' &&
+      vars.PREVIEW_DEPLOY_ENABLED == 'true'
     needs: [docker, security-scan]
     permissions:
       contents: read
@@ -67,13 +71,22 @@ jobs:
       deployments: write
     uses: ./.github/workflows/feature-deploy.yml
     with:
+      image_name: ${{ needs.docker.outputs.image_name }}
       image_tag: ${{ needs.docker.outputs.image_tag }}
-    secrets: inherit
+      image_digest: ${{ needs.docker.outputs.image_digest }}
+    secrets:
+      PREVIEW_KUBECONFIG_SERVER: ${{ secrets.PREVIEW_KUBECONFIG_SERVER }}
+      PREVIEW_KUBECONFIG_TOKEN: ${{ secrets.PREVIEW_KUBECONFIG_TOKEN }}
+      PREVIEW_CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+      PREVIEW_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PREVIEW_CLOUDFLARE_ACCOUNT_ID }}
+      PREVIEW_CLOUDFLARE_TUNNEL_ID: ${{ secrets.PREVIEW_CLOUDFLARE_TUNNEL_ID }}
+      PREVIEW_GHCR_USERNAME: ${{ secrets.PREVIEW_GHCR_USERNAME }}
+      PREVIEW_GHCR_TOKEN: ${{ secrets.PREVIEW_GHCR_TOKEN }}
 
   deploy-staging:
     name: Deploy to Staging
     if: github.ref == 'refs/heads/main'
-    needs: [docker, security-scan, extract-bun-version]
+    needs: [docker, security-scan]
     permissions:
       contents: read
       packages: read
@@ -81,13 +94,12 @@ jobs:
     uses: ./.github/workflows/staging-deploy.yml
     with:
       image_tag: ${{ needs.docker.outputs.image_tag }}
-      bun_version: ${{ needs.extract-bun-version.outputs.bun_version }}
-    secrets: inherit
+      image_digest: ${{ needs.docker.outputs.image_digest }}
 
   deploy-production:
     name: Deploy to Production
     if: github.ref == 'refs/heads/main'
-    needs: [deploy-staging, docker, security-scan, extract-bun-version]
+    needs: [deploy-staging, docker, security-scan]
     permissions:
       contents: read
       packages: read
@@ -95,6 +107,4 @@ jobs:
     uses: ./.github/workflows/production-deploy.yml
     with:
       image_tag: ${{ needs.docker.outputs.image_tag }}
-      bun_version: ${{ needs.extract-bun-version.outputs.bun_version }}
-    secrets: inherit
-
+      image_digest: ${{ needs.docker.outputs.image_digest }}

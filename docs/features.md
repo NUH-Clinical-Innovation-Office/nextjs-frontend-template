@@ -51,7 +51,7 @@ Feature inventory for this Next.js frontend template. Codebase is the source of 
 | Feature | Status | Description |
 |---------|--------|-------------|
 | HTTP security headers | stable | X-Frame-Options, X-Content-Type-Options, Referrer-Policy, X-DNS-Prefetch-Control, HSTS, Permissions-Policy, X-Permitted-Cross-Domain-Policies, and CSP set by src/proxy.ts on every request |
-| Per-request nonce-based CSP | stable | Fresh base64 nonce per request, attached via `x-nonce` and embedded in `script-src` / `style-src` (no `unsafe-inline` / `unsafe-eval` in production; dev adds `'unsafe-eval'` to scripts and `'unsafe-inline'` to styles for Turbopack HMR) |
+| Per-request nonce-based CSP | stable | Fresh base64 nonce per request, attached via `x-nonce` and embedded in `script-src`. Runtime styles use `'unsafe-inline'`. Development adds `'unsafe-eval'` to scripts |
 | Runtime env resolution in CSP | stable | `src/proxy.ts` reads `process.env.API_URL` so Kubernetes-injected values flow into `connect-src` without rebuilding the image |
 | Trivy security scanning | stable | Scans deps, Dockerfile, and Helm charts in CI |
 | Non-root Docker containers | stable | Runs as UID 65532 in Dockerfile and Helm values |
@@ -77,9 +77,9 @@ Feature inventory for this Next.js frontend template. Codebase is the source of 
 | Feature branch cleanup | stable | Automatic teardown when branches are deleted |
 | Staging deployment | stable | Auto-deploy to staging on merge to main |
 | Production deployment | stable | Manual-approval production deploys |
-| Staging rollback | stable | One-click rollback for staging environment |
-| Production rollback | stable | One-click rollback for production environment |
-| Container image cleanup | stable | Removes old images from GHCR |
+| Staging rollback | stable | Restore a verified Helm revision with a pinned image digest |
+| Production rollback | stable | Restore a verified Helm revision with a pinned image digest |
+| Container image cleanup | stable | Prunes eligible commit-tagged versions after checking live and rollback images |
 | Multi-arch Docker builds | stable | Builds for linux/amd64 and linux/arm64 |
 | GHCR container registry | stable | Images pushed to GitHub Container Registry |
 | Cloudflare Tunnel integration | stable | Secure ingress via Cloudflare Tunnel in deploy workflows |

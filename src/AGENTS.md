@@ -18,7 +18,8 @@ src/
 │   ├── providers/        # React Context providers
 │   └── ui/               # shadcn/ui, installed then owned by us
 └── lib/
-    ├── env.ts            # Zod-validated environment variables
+    ├── env.ts            # Zod-validated server environment variables
+    ├── public-env.ts     # Build-time browser environment variables
     └── utils.ts          # cn() helper
 ```
 
@@ -89,11 +90,11 @@ without nesting interactive elements.
 **Dark mode** uses the `class` strategy, so pair colours with a `dark:` variant
 (`bg-white dark:bg-gray-900`). A colour set without one breaks in dark theme.
 
-**Environment variables** are read through `@/lib/env`, never `process.env`:
+**Environment variables** are read through `@/lib/env` for server values and `@/lib/public-env` for browser values:
 
 ```tsx
-import { env } from '@/lib/env';
-const apiUrl = env.NEXT_PUBLIC_API_URL;
+import { publicEnv } from '@/lib/public-env';
+const apiUrl = publicEnv.NEXT_PUBLIC_API_URL;
 ```
 
 **File naming.** Components are `kebab-case.tsx`. The files `page.tsx`,

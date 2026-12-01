@@ -1,4 +1,5 @@
 {{- include "nextjs-app.validateImageTag" . -}}
+{{- include "nextjs-app.validateImageDigest" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,7 +33,7 @@ spec:
       - name: {{ .Chart.Name }}
         securityContext:
           {{- toYaml .Values.securityContext | nindent 12 }}
-        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         ports:
         - name: http
@@ -57,7 +58,6 @@ spec:
         {{- end }}
         resources:
           {{- toYaml .Values.resources | nindent 12 }}
-        {{- if or .Values.bunOptions.smol .Values.metrics.enabled .Values.env .Values.vaultSecrets.file }}
         env:
           {{- if .Values.vaultSecrets.file }}
             - name: VAULT_SECRETS_FILE
@@ -67,6 +67,8 @@ spec:
             - name: BUN_OPTIONS
               value: "--smol"
           {{- end }}
+            - name: METRICS_ENABLED
+              value: {{ .Values.metrics.enabled | quote }}
           {{- if .Values.metrics.enabled }}
             - name: METRICS_PORT
               value: {{ .Values.metrics.port | quote }}
@@ -76,7 +78,6 @@ spec:
           {{- with .Values.env }}
           {{- toYaml . | nindent 12 }}
           {{- end }}
-        {{- end }}
         {{- with .Values.envFrom }}
         envFrom:
           {{- toYaml . | nindent 12 }}

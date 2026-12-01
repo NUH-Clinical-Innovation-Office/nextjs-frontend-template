@@ -71,3 +71,10 @@ Validate image tag format - must contain commit SHA
 {{- fail (printf "Invalid image tag format: '%s'. Expected format: {branch}-{40-char-commit-sha} (e.g., main-592c810961d06c9969c8504263e1ffb0b964685e)" $tag) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Validate the optional immutable image digest. */}}
+{{- define "nextjs-app.validateImageDigest" -}}
+{{- if and .Values.image.digest (not (regexMatch "^sha256:[0-9a-f]{64}$" .Values.image.digest)) -}}
+{{- fail "Invalid image digest. Expected sha256 followed by 64 lowercase hexadecimal characters" -}}
+{{- end -}}
+{{- end -}}
