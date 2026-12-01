@@ -98,7 +98,7 @@ class TunnelRouteTest(unittest.TestCase):
     def run_concurrent_updates(self, locked):
         mutex = threading.Lock()
         barrier = threading.Barrier(2)
-        state = {"config": copy.deepcopy(self.config), "held": False}
+        state = {"config": copy.deepcopy(self.config), "held": False, "reads": 0}
 
         def kubectl(command, **kwargs):
             with mutex:
@@ -114,7 +114,9 @@ class TunnelRouteTest(unittest.TestCase):
             if payload is None:
                 with mutex:
                     snapshot = copy.deepcopy(state["config"])
-                if not locked:
+                    state["reads"] += 1
+                    initial_read = state["reads"] <= 2
+                if not locked and initial_read:
                     barrier.wait(timeout=5)
                 return {"config": snapshot}
             with mutex:
@@ -129,7 +131,11 @@ class TunnelRouteTest(unittest.TestCase):
                 add = pool.submit(tunnel_route.update_route, "account", "tunnel", "token", "new.test", "http://localhost:30003")
                 remove = pool.submit(tunnel_route.update_route, "account", "tunnel", "token", "remove.test")
                 add.result(timeout=10)
-                remove.result(timeout=10)
+                try:
+                    remove.result(timeout=10)
+                except RuntimeError as error:
+                    if locked or "still reports" not in str(error):
+                        raise
         return {rule.get("hostname") for rule in state["config"]["ingress"] if rule.get("hostname")}
 
     def test_unlocked_read_modify_write_loses_a_concurrent_change(self):
@@ -144,6 +150,22 @@ class TunnelRouteTest(unittest.TestCase):
                 with tunnel_route.tunnel_lock("account", "tunnel"):
                     raise RuntimeError("uncertain write outcome")
             self.assertEqual(run.call_count, 1)
+
+    def test_unconfirmed_tunnel_removal_retains_the_lock(self):
+        response = {"config": self.config}
+        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+             patch.object(tunnel_route, "cloudflare_request", side_effect=[response, {}, response]):
+            with self.assertRaisesRegex(RuntimeError, "still reports"):
+                tunnel_route.update_route("account", "tunnel", "token", "remove.test")
+        self.assertEqual(run.call_count, 1)
+
+    def test_failed_helm_command_releases_deployment_lock(self):
+        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            with self.assertRaisesRegex(RuntimeError, "Helm failed"):
+                with tunnel_route.configmap_lock("test-lock", "locks", 1):
+                    raise RuntimeError("Helm failed")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0][1:6], ["delete", "configmap", "test-lock", "-n", "locks"])
 
     def test_lock_contention_times_out_without_writing_or_deleting(self):
         with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stderr="AlreadyExists")) as run:

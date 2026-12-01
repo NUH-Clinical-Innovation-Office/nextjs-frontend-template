@@ -1,0 +1,51 @@
+# Apply to each stable namespace after its deployer manifest.
+# Replace APP_NAMESPACE with the pre-provisioned namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: image-retention-reader
+  namespace: APP_NAMESPACE
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: image-retention-reader
+  namespace: APP_NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "replicationcontrollers", "secrets"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: image-retention-reader
+  namespace: APP_NAMESPACE
+subjects:
+  - kind: ServiceAccount
+    name: image-retention-reader
+    namespace: APP_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: image-retention-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: image-retention-lock-APP_NAMESPACE
+  namespace: github-deploy-locks
+subjects:
+  - kind: ServiceAccount
+    name: image-retention-reader
+    namespace: APP_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloudflare-tunnel-lock

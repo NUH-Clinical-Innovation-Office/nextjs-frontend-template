@@ -12,7 +12,7 @@ ci.yml                    (on: push, all branches)
 ├── reusable-build.yml            quality checks
 ├── reusable-docker.yml           build + push to ghcr.io
 ├── reusable-security-scan.yml
-└── one deploy, by branch:
+└── deploy, by branch:
     ├── feature-deploy.yml        if ref != main
     ├── staging-deploy.yml        if ref == main
     └── production-deploy.yml     if ref == main, needs deploy-staging
@@ -72,42 +72,36 @@ Each non-`main` branch gets its own preview:
   The Service is the source of truth, so allocation cannot collide with another
   repository's Service. Existing Services keep their ports on redeploy.
 - Cloudflare Tunnel routes and DNS records are created or updated per branch.
-- `feature-cleanup.yml` handles branch deletion and releases the namespace and
-  DNS record. Tag deletion is excluded. Deleting the Service releases its NodePort.
-- Deploy and cleanup share a per-preview concurrency group. All tunnel writers
-  use `.github/scripts/tunnel_route.py`, which locks a ConfigMap in `default`
-  across repositories sharing the cluster. Failed tunnel updates retain the lock.
-  See `docs/cloudflare-github-setup.md` for recovery and migration steps.
-- Staging and production take NodePorts from their Helm values. Tunnel routing
-  reads the live Service port after installation.
+- Deploy and cleanup share a per-preview concurrency group. Both check the
+  live branch before changing infrastructure. Cleanup removes DNS and the
+  tunnel route before releasing the Kubernetes NodePort.
+- Preview workflows use the dedicated cluster and credentials described in
+  `docs/preview-isolation.md`.
+- All tunnel writers use `.github/scripts/tunnel_route.py`. Use the same
+  coordination cluster and lock namespace for every writer of a given tunnel.
+  Failed tunnel updates retain the lock. See `docs/cloudflare-github-setup.md`
+  for recovery and migration.
 
-## Required Secrets and Variables
+## Credentials and release state
 
-Repository secrets (feature, staging, and production all target the same
-cluster via a bearer token):
+Stable deployment and rollback jobs run on `main` and read secrets from the
+protected `staging` and `production` GitHub Environments. Provision their
+namespaces and pull Secrets before deploying. See `docs/cloudflare-github-setup.md`
+for the environment setup and RBAC. Preview jobs receive explicitly mapped
+`PREVIEW_*` credentials. Only read-scoped build and preview credentials belong
+in repository or organization secrets accessible from feature branches.
 
-| Secret | Purpose |
-|---|---|
-| `KUBECONFIG_SERVER` | Cluster API URL (Cloudflare tunnel hostname) |
-| `KUBECONFIG_TOKEN` | ServiceAccount bearer token |
-| `CLOUDFLARE_API_TOKEN` | Tunnel + DNS permissions |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account |
-| `CLOUDFLARE_TUNNEL_ID` | Tunnel to attach routes to |
-| `DHI_REGISTRY_USERNAME` | Pull the DHI Bun base images |
-| `DHI_REGISTRY_PASSWORD` | Pull the DHI Bun base images |
-
-Repository variables: `CLOUDFLARE_DOMAIN` (base domain for deploy URLs).
-
-`GITHUB_TOKEN` is provided automatically and is used for ghcr.io pushes.
-
-Deploy workflows validate these up front and fail with the list of missing
-names. A deploy that fails immediately on "missing secrets" is a configuration
-problem, not a code regression.
+Docker publishes an OCI index. Scan both Linux platform digests, then pin the
+scanned index digest in each Helm deployment. Deployments and rollbacks take a
+repository and environment lock in `github-deploy-locks` before changing Helm
+state. Registry retention takes the same locks while reading current workloads
+and Helm revisions and pruning eligible versions. See the retention section
+of `docs/cloudflare-github-setup.md` when configuring or recovering cleanup.
 
 ## Conventions
 
 - Jobs declare least-privilege `permissions:` explicitly. Keep new jobs narrow.
-- Deploy jobs pass `secrets: inherit` to reusable workflows.
+- Map reusable workflow secrets explicitly. Stable deployment secrets come from their environments.
 - Pin actions by major version (`actions/checkout@v6`) consistently with
   existing calls.
 - Reusable workflows take a `bun_version` input rather than reading

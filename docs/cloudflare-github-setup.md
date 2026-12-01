@@ -1,6 +1,6 @@
 # Cloudflare and GitHub CI/CD Setup Guide
 
-This guide explains how to configure **Cloudflare Tunnel** and **GitHub Actions** for automated deployments of your Next.js application to a Kubernetes cluster.
+This guide configures staging and production deployments through Cloudflare Tunnel and GitHub Actions. Set up feature branches separately using [Preview isolation](preview-isolation.md).
 
 ## 📚 Table of Contents
 
@@ -10,9 +10,9 @@ This guide explains how to configure **Cloudflare Tunnel** and **GitHub Actions*
 - [Prerequisites](#-prerequisites)
 - [Part 1: Cloudflare Configuration](#-part-1-cloudflare-configuration)
 - [Part 2: Kubernetes Service Account Setup](#-part-2-kubernetes-service-account-setup)
-- [Part 3: GitHub Repository Configuration](#-part-3-github-repository-configuration)
-- [Part 4: GitHub Environments (Optional)](#-part-4-github-environments-optional)
-- [Part 5: Verification](#-part-5-verification)
+- [Part 3: GitHub Environments](#-part-3-github-environments)
+- [Registry retention](#registry-retention)
+- [Part 4: Verification](#-part-4-verification)
 - [Troubleshooting](#-troubleshooting)
 - [Security Best Practices](#-security-best-practices)
 - [Additional Resources](#-additional-resources)
@@ -294,398 +294,154 @@ sudo journalctl -u cloudflared -f
 
 ### Why Use a Service Account?
 
-Instead of using your admin `kubeconfig` directly, you should create a **dedicated service account** for GitHub Actions deployments. This provides:
-
-- **🔍 Audit Trail** - All actions are logged with service account identity
-- **🔒 Least Privilege** - Only necessary permissions granted
-- **🛡️ Security** - No exposure of admin credentials
-- **📋 Compliance** - Meets security best practices for CI/CD
-- **🚫 Privilege Escalation Prevention** - Cannot create cluster-level roles
-
-**Learn More:**
-- [Kubernetes RBAC Authorization](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
-- [Service Accounts Best Practices](https://kubernetes.io/docs/concepts/security/service-accounts/)
-
----
-
-### Step 1: Create Service Account
-
-Apply the service account configuration to your Kubernetes cluster:
+Pre-create both application namespaces with an administrator identity. Configure
+each environment with its own deployer ServiceAccount. The Role allows Helm to
+manage chart resources and release Secrets in that application namespace. The
+shared lock Role allows ConfigMap operations in a dedicated coordination
+namespace. Keep application data out of that namespace.
 
 ```bash
-# Download the service account configuration
-curl -O https://raw.githubusercontent.com/NUH-Clinical-Innovation-Office/nextjs-frontend-template/main/docs/github-deployer-serviceaccount.yaml
+REPO_NAME=your-repository-name
+kubectl create namespace github-deploy-locks
 
-# Or use the local file from this repository
-kubectl apply -f docs/github-deployer-serviceaccount.yaml
+for app_namespace in "$REPO_NAME-staging" "$REPO_NAME"; do
+  kubectl create namespace "$app_namespace"
+  sed "s/APP_NAMESPACE/$app_namespace/g" docs/k8s/github-deployer-serviceaccount.yaml |
+    kubectl apply -f -
+done
 ```
 
-This creates:
-- ✅ `github-deployer` ServiceAccount in `default` namespace
-- ✅ `github-deployer` ClusterRole with necessary permissions
-- ✅ ClusterRoleBinding to link them
-- ✅ Long-lived token secret (for Kubernetes 1.24+)
-
-**Verify creation:**
+On an existing cluster, reuse these namespaces. Provision a `ghcr-secret` in
+each application namespace using a dedicated read-only registry credential.
+For a private package, use a dedicated Docker config containing only that
+credential.
 
 ```bash
-# Check service account
-kubectl get serviceaccount github-deployer -n default
-
-# Check ClusterRole
-kubectl get clusterrole github-deployer
-
-# Check ClusterRoleBinding
-kubectl get clusterrolebinding github-deployer
+kubectl -n "$REPO_NAME" create secret generic ghcr-secret \
+  --type=kubernetes.io/dockerconfigjson \
+  --from-file=.dockerconfigjson=/path/to/dedicated-ghcr-config.json
 ```
 
-**Learn More:**
-- [Service Account Configuration Reference](./github-deployer-serviceaccount.yaml)
+Repeat for the staging namespace. Use your cluster's ServiceAccount token
+issuance and rotation process to supply a token for each `github-deployer`.
+For a short-lived token, run `kubectl -n "$app_namespace" create token github-deployer`
+and replace it before expiry. The workflow uses the Cloudflare-proxied API
+hostname and verifies its public TLS certificate.
 
----
-
-### Step 2: Understand Granted Permissions
-
-The `github-deployer` service account has these permissions:
-
-| Resource | Permissions | Why Needed |
-|----------|-------------|------------|
-| **Namespaces** | Full CRUD | Create isolated environments per feature branch |
-| **Deployments, ReplicaSets, StatefulSets** | Full CRUD | Deploy and manage application workloads |
-| **Services** | Full CRUD | Create NodePort services for Cloudflare tunnel routing |
-| **ConfigMaps** | Full CRUD | Port allocation tracking + app configuration |
-| **Secrets** | Full CRUD | Image pull secrets, database credentials, API keys |
-| **Pods, Logs** | Read-only | Check deployment status, read logs for debugging |
-| **Ingress** | Full CRUD | Optional: If using Kubernetes Ingress |
-| **HorizontalPodAutoscalers** | Full CRUD | Configure autoscaling |
-| **ServiceAccounts** | Create, Update | Create service accounts in feature namespaces |
-| **Events** | Read-only | Troubleshooting and debugging |
-
-**What it CANNOT do:**
-- ❌ Create or modify ClusterRoles or ClusterRoleBindings
-- ❌ Delete pods directly (only via deployments)
-- ❌ Access cluster nodes or system namespaces
-- ❌ Modify PersistentVolumes (only PVCs if enabled)
-
----
-
-### Step 3: Enable Audit Logging (Recommended)
-
-Audit logging captures all API requests made by the service account for security and compliance.
-
-**Create audit policy:**
+Verify the identity can list Helm Secrets in its own namespace and cannot
+write workloads in the other environment or create namespaces.
 
 ```bash
-# On your K3s server, create audit policy
-sudo mkdir -p /etc/kubernetes
-sudo nano /etc/kubernetes/audit-policy.yaml
+kubectl auth can-i list secrets -n "$REPO_NAME-staging" \
+  --as="system:serviceaccount:$REPO_NAME-staging:github-deployer"
+kubectl auth can-i create deployments.apps -n "$REPO_NAME" \
+  --as="system:serviceaccount:$REPO_NAME-staging:github-deployer"
+kubectl auth can-i create namespaces \
+  --as="system:serviceaccount:$REPO_NAME-staging:github-deployer"
 ```
 
-**Add this configuration:**
+### Kubernetes API audit policy
+
+Record metadata for Secrets, TokenRequests, and CI service accounts. Kubernetes
+applies the first matching rule, so put the credential rules above any existing
+request or response body logging.
 
 ```yaml
 apiVersion: audit.k8s.io/v1
 kind: Policy
+omitStages: ["RequestReceived"]
 rules:
-  # Log all requests from github-deployer service account with full details
-  - level: RequestResponse
-    users: ["system:serviceaccount:default:github-deployer"]
-    omitStages: ["RequestReceived"]
-
-  # Log all Secret operations (create, update, delete, patch)
-  - level: RequestResponse
-    resources:
-      - group: ""
-        resources: ["secrets"]
-    verbs: ["create", "update", "delete", "patch"]
-
-  # Log ConfigMap and Namespace modifications
   - level: Metadata
     resources:
       - group: ""
-        resources: ["configmaps", "namespaces"]
-    verbs: ["create", "update", "delete", "patch"]
-
-  # Don't log read-only requests to reduce log volume
-  - level: None
-    verbs: ["get", "list", "watch"]
+        resources: ["secrets", "serviceaccounts/token"]
+      - group: "authentication.k8s.io"
+        resources: ["tokenreviews"]
+  - level: Metadata
+    userGroups: ["system:serviceaccounts"]
+  - level: Metadata
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
 ```
 
-**Configure K3s to use audit logging:**
-
-Edit `/etc/systemd/system/k3s.service` or `/etc/rancher/k3s/config.yaml`:
+Save the policy to `/etc/kubernetes/audit-policy.yaml` and configure K3s:
 
 ```yaml
-# /etc/rancher/k3s/config.yaml
 kube-apiserver-arg:
   - "audit-policy-file=/etc/kubernetes/audit-policy.yaml"
   - "audit-log-path=/var/log/kubernetes/audit.log"
-  - "audit-log-maxage=30"       # Keep logs for 30 days
-  - "audit-log-maxbackup=10"    # Keep 10 rotated logs
-  - "audit-log-maxsize=100"     # Rotate at 100MB
+  - "audit-log-maxage=30"
+  - "audit-log-maxbackup=10"
+  - "audit-log-maxsize=100"
 ```
 
-**Restart K3s:**
-
-```bash
-sudo systemctl restart k3s
-```
-
-**Verify audit logs:**
-
-```bash
-# Watch audit logs for github-deployer activity
-sudo tail -f /var/log/kubernetes/audit.log | grep github-deployer
-
-# Example output shows:
-# - Timestamp of action
-# - User: system:serviceaccount:default:github-deployer
-# - Action: create, update, delete, etc.
-# - Resource: deployments, secrets, configmaps
-# - Namespace: Target namespace
-# - Response code: Success or failure
-```
-
-**Learn More:**
-- [Kubernetes Audit Logging](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/)
-- [K3s Server Configuration](https://docs.k3s.io/reference/server-config)
-
----
-
-### Step 4: Generate Kubeconfig for Service Account
-
-Generate a dedicated kubeconfig file that GitHub Actions will use.
-
-**Option A: Using kubectl (Kubernetes 1.24+)**
-
-```bash
-#!/bin/bash
-# generate-kubeconfig.sh
-
-SERVICE_ACCOUNT="github-deployer"
-NAMESPACE="default"
-SECRET_NAME="github-deployer-token"
-
-# Get cluster info
-CLUSTER_NAME=$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')
-SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-CA_DATA=$(kubectl get secret $SECRET_NAME -n $NAMESPACE -o jsonpath='{.data.ca\.crt}')
-TOKEN=$(kubectl get secret $SECRET_NAME -n $NAMESPACE -o jsonpath='{.data.token}' | base64 -d)
-
-# Create kubeconfig
-cat > github-deployer-kubeconfig.yaml <<EOF
-apiVersion: v1
-kind: Config
-clusters:
-- name: ${CLUSTER_NAME}
-  cluster:
-    certificate-authority-data: ${CA_DATA}
-    server: ${SERVER}
-contexts:
-- name: ${SERVICE_ACCOUNT}@${CLUSTER_NAME}
-  context:
-    cluster: ${CLUSTER_NAME}
-    user: ${SERVICE_ACCOUNT}
-    namespace: ${NAMESPACE}
-current-context: ${SERVICE_ACCOUNT}@${CLUSTER_NAME}
-users:
-- name: ${SERVICE_ACCOUNT}
-  user:
-    token: ${TOKEN}
-EOF
-
-echo "✅ Kubeconfig generated: github-deployer-kubeconfig.yaml"
-echo "📋 Test with: kubectl --kubeconfig=github-deployer-kubeconfig.yaml get pods"
-```
-
-**Run the script:**
-
-```bash
-chmod +x generate-kubeconfig.sh
-./generate-kubeconfig.sh
-```
-
-**Option B: Manual Method**
-
-```bash
-# Get service account token
-TOKEN=$(kubectl get secret github-deployer-token -n default -o jsonpath='{.data.token}' | base64 -d)
-
-# Get cluster CA certificate
-CA_CERT=$(kubectl get secret github-deployer-token -n default -o jsonpath='{.data.ca\.crt}')
-
-# Get cluster server URL
-SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-
-# Create kubeconfig manually (see Option A for template)
-```
-
-**Test the kubeconfig:**
-
-```bash
-# Test listing pods
-kubectl --kubeconfig=github-deployer-kubeconfig.yaml get pods -A
-
-# Test creating a namespace (should work)
-kubectl --kubeconfig=github-deployer-kubeconfig.yaml create namespace test-deploy
-
-# Test deleting the namespace
-kubectl --kubeconfig=github-deployer-kubeconfig.yaml delete namespace test-deploy
-
-# Try creating a ClusterRole (should FAIL - permission denied)
-kubectl --kubeconfig=github-deployer-kubeconfig.yaml create clusterrole test --verb=get --resource=pods
-# Expected error: "clusterroles.rbac.authorization.k8s.io is forbidden"
-```
-
----
-
-## 🔷 Part 3: GitHub Repository Configuration
-
-### Add Secrets to GitHub
-
-1. Go to your GitHub repository
-2. Navigate to **Settings** → **Secrets and variables** → **Actions**
-3. Click **New repository secret** for each secret below
-
-### Required Secrets
-
-#### 1. `KUBECONFIG`
-
-Your **service account** Kubernetes configuration for deployments.
-
-**How to obtain:**
-
-```bash
-# Using the generated service account kubeconfig
-cat github-deployer-kubeconfig.yaml | base64 | tr -d '\n'
-```
-
-**Add to GitHub:**
-
-- **Name:** `KUBECONFIG`
-- **Value:** Paste the base64 output (single line, no line breaks)
-
-⚠️ **Important:**
-- Use the **service account kubeconfig**, NOT your admin kubeconfig
-- Ensure there are NO line breaks in the secret value
-- This kubeconfig is scoped to deployment permissions only
-
----
-
-#### 2. `CLOUDFLARE_API_TOKEN`
-
-The API token created in Step 2.
-
-- **Name:** `CLOUDFLARE_API_TOKEN`
-- **Value:** Your Cloudflare API token (starts with letters/numbers, ~40 characters)
-
----
-
-#### 3. `CLOUDFLARE_ACCOUNT_ID`
-
-Your Cloudflare Account ID from Step 3.
-
-- **Name:** `CLOUDFLARE_ACCOUNT_ID`
-- **Value:** Your account ID (format: `a1b2c3...`)
-
----
-
-#### 4. `CLOUDFLARE_TUNNEL_ID`
-
-The Tunnel ID from Step 1.
-
-- **Name:** `CLOUDFLARE_TUNNEL_ID`
-- **Value:** The Tunnel ID (UUID format: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`)
-
----
-
-### Environment Variables (Not Secrets)
-
-#### `CLOUDFLARE_DOMAIN`
-
-**This should be set as an environment variable, NOT a secret**, since domain names are not sensitive.
-
-**Option A: In GitHub Actions Workflow File**
-
-Edit your `.github/workflows/deploy.yml`:
-
-```yaml
-env:
-  CLOUDFLARE_DOMAIN: yourdomain.com  # Replace with your actual domain
-```
-
-**Option B: In GitHub Repository Variables**
-
-1. Go to **Settings** → **Secrets and variables** → **Actions**
-2. Click the **Variables** tab
-3. Click **New repository variable**
-   - **Name:** `CLOUDFLARE_DOMAIN`
-   - **Value:** `yourdomain.com` (replace with your domain)
-
-**Usage in workflow:**
-
-```yaml
-# Feature branches deploy to: <branch-name>.yourdomain.com
-# Staging: staging.yourdomain.com
-# Production: yourdomain.com
-```
-
----
-
-### Verify Configuration
-
-After adding secrets and variables, verify:
-
-**Secrets tab should show:**
-
-- ✅ `CLOUDFLARE_API_TOKEN`
-- ✅ `CLOUDFLARE_ACCOUNT_ID`
-- ✅ `CLOUDFLARE_TUNNEL_ID`
-- ✅ `KUBECONFIG`
-
-**Variables tab should show:**
-
-- ✅ `CLOUDFLARE_DOMAIN`
-
----
-
-## 🔷 Part 4: GitHub Environments (Optional)
-
-For production deployments with approval gates and enhanced security.
-
-### Create Production Environment
-
-1. Go to **Settings** → **Environments**
-2. Click **New environment**
-3. Name: `production`
-4. Configure protection rules:
-
-   **Required Reviewers:**
-   - ✅ Add team members who must approve production deploys
-   - At least 1 required reviewer recommended
-
-   **Wait Timer:**
-   - ⏱️ Optional delay before deployment (e.g., 5 minutes)
-   - Useful for last-minute cancellations
-
-   **Deployment Branches:**
-   - 🔒 Restrict to `main` or `production` branch only
-   - Prevents accidental production deploys from feature branches
-
-### Benefits
-
-- 🛡️ **Manual Approval Gate** - Production changes require explicit approval
-- 📋 **Audit Trail** - Track who approved deployments and when
-- 🚫 **Branch Protection** - Only specific branches can trigger production deploys
-- ⏸️ **Rollback Window** - Wait timer provides time to cancel if needed
-
-**Learn More:**
-
-- [GitHub Environments Documentation](https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment)
-
----
-
-## 🔷 Part 5: Verification
+Restart K3s during a maintenance window and verify the audit log contains the
+expected actor, namespace, verb, and resource. If an older policy captured
+Secret bodies, restrict access to those logs and rotate the affected credentials.
+
+## 🔷 Part 3: GitHub Environments
+
+Create `staging` and `production` under **Settings → Environments**. Restrict
+both environments to branch `main` and protect that branch with required review.
+Configure required reviewers for production and enable prevention of self-review.
+
+Set these **environment secrets** independently for each environment:
+
+| Secret | Value |
+|---|---|
+| `KUBECONFIG_SERVER` | HTTPS API URL for the target cluster |
+| `KUBECONFIG_TOKEN` | Token for the target namespace's deployer ServiceAccount |
+| `CLOUDFLARE_API_TOKEN` | Token scoped to the stable deployment tunnel and DNS zone |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for the stable deployment tunnel |
+| `CLOUDFLARE_TUNNEL_ID` | Stable deployment tunnel ID |
+
+Set `CLOUDFLARE_DOMAIN` as a GitHub variable. Keep DHI pull credentials in
+repository secrets, since the build runs on feature branches. Use the separate
+preview credential names and resources in [Preview isolation](preview-isolation.md).
+
+For migration, move stable credentials into the protected environments and
+remove all corresponding repository and organization secrets accessible to
+feature workflows. Issue fresh scoped credentials, revoke the old shared
+Kubernetes and Cloudflare tokens, and remove the old cluster-wide deployer
+binding after the scoped identities are working. Pause old tunnel writers
+before changing the lock namespace and verify no write is still in flight.
+Coordinate the lock namespace change with every repository sharing the tunnel.
+
+## Registry retention
+
+Enable the weekly cleanup once staging, production, and preview deployments
+use the new workflows and any legacy previews on the stable cluster are gone.
+Apply [the stable reader](k8s/image-retention-reader.yaml) to each of the two
+stable app namespaces after applying its deployer manifest. Replace
+`APP_NAMESPACE` as in the stable setup. Apply
+[the preview reader](k8s/preview-image-retention-reader.yaml) to the dedicated
+preview cluster after the preview deployer manifest.
+
+Create a `registry-retention` GitHub Environment restricted to `main`. Add
+`RETENTION_PRODUCTION_KUBE_SERVER`, `RETENTION_STAGING_KUBE_SERVER`, and
+`RETENTION_PREVIEW_KUBE_SERVER` with the respective HTTPS API endpoints.
+Set the matching `RETENTION_PRODUCTION_KUBE_TOKEN`,
+`RETENTION_STAGING_KUBE_TOKEN`, and `RETENTION_PREVIEW_KUBE_TOKEN` to credentials
+for the corresponding `image-retention-reader` identities. These identities can
+list Helm release Secrets, so protect them as you would stable deploy credentials.
+
+Use the dry-run option on the workflow's manual dispatch to verify the plan
+after setting the repository variable `REGISTRY_RETENTION_ENABLED=true`.
+Scheduled runs delete eligible versions. Grant the repository's workflow token
+the package access required to delete versions. Cleanup preserves live and
+Helm revision images, the newest three registry versions with `main-<sha>` tags,
+untagged versions, and versions with mutable tags. It only considers versions
+with commit tags that have been untouched for more than 31 days. All three
+cluster inventories must succeed before deletion.
+
+Use the repository workflows for deployments and rollbacks while cleanup is
+enabled. If you manage this package's images from another cluster, add that
+cluster to the protected inventory before enabling cleanup. Pause the workflow
+before making manual changes outside its coordination locks. If an interrupted
+run leaves an `image-retention-*` ConfigMap in `github-deploy-locks`, verify its
+owning run has stopped before removing the lock on the affected cluster.
+Check that all writers have migrated before enabling the schedule.
+
+## 🔷 Part 4: Verification
 
 ### Test Feature Branch Deployment
 
@@ -757,39 +513,19 @@ https://test-deployment.yourdomain.com
 
 ### Verify Port Allocation
 
-Check the ConfigMap that tracks port assignments:
+Read the NodePort from the preview Service in the dedicated preview cluster.
+The deploy job reports the preview namespace, release and URL.
 
 ```bash
-kubectl get configmap feature-branch-port-mappings -n default -o json | jq '.data'
+kubectl -n "$PREVIEW_NAMESPACE" get service "$PREVIEW_RELEASE" \
+  -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}'
 ```
-
-**Example output:**
-
-```json
-{
-  "test-deployment": "3100",
-  "another-feature": "3101"
-}
-```
-
----
 
 ## 🔧 Troubleshooting
 
-### Issue: "Missing required secrets" in GitHub Actions
-
-**Symptom:** Workflow fails with error about missing secrets
-
-**Solution:**
-
-1. Verify all 4 secrets are added in **Settings** → **Secrets and variables** → **Actions** → **Secrets**
-2. Check secret names match exactly (case-sensitive):
-   - `KUBECONFIG`
-   - `CLOUDFLARE_API_TOKEN`
-   - `CLOUDFLARE_ACCOUNT_ID`
-   - `CLOUDFLARE_TUNNEL_ID`
-
----
+If the workflow reports a missing credential, check the exact name and scope
+in [GitHub Environments](#-part-3-github-environments) or
+[Preview isolation](preview-isolation.md).
 
 ### Preview names and migration
 
@@ -807,10 +543,10 @@ so the new cleanup workflow deliberately leaves them alone.
 ### Concurrent tunnel updates and lock recovery
 
 Every tunnel update and removal runs through `.github/scripts/tunnel_route.py`.
-The helper creates a ConfigMap in `default` to lock the tunnel while reading and
-writing its configuration. It preserves other routes, origin settings, and the
-existing catch-all rule. The deployer needs ConfigMap create and delete permissions,
-which the supplied deployer ClusterRole already grants.
+The helper locks each tunnel while reading and writing its configuration. It
+uses a ConfigMap in `github-deploy-locks` for staging and production and in
+`default` on the dedicated preview cluster. All writers for the same tunnel
+must use the same cluster and namespace.
 
 Update every repository writing to the same tunnel to use this helper and the same
 cluster. GitHub concurrency groups alone cannot coordinate different repositories.
@@ -822,8 +558,8 @@ owning run and confirm no request from that run can still complete. Inspect the
 current tunnel configuration, then remove that specific lock and rerun the job.
 
 ```bash
-kubectl get configmap <lock-name-from-workflow> -n default -o yaml
-kubectl delete configmap <lock-name-from-workflow> -n default
+kubectl get configmap "$LOCK_NAME" -n "$LOCK_NAMESPACE" -o yaml
+kubectl delete configmap "$LOCK_NAME" -n "$LOCK_NAMESPACE"
 ```
 
 ### Issue: Cloudflare tunnel not connecting
@@ -910,48 +646,13 @@ curl -X GET \
 
 ---
 
-### Issue: KUBECONFIG secret not working
+### Kubernetes API or NodePort failure
 
-**Symptom:** Workflow fails with "Unable to connect to cluster"
-
-**Common causes:**
-
-- Line breaks in base64 output
-- Wrong Kubernetes context
-- Expired certificates
-
-**Solution:**
-
-```bash
-# Regenerate without line breaks
-cat ~/.kube/config | base64 | tr -d '\n' > kubeconfig-base64.txt
-
-# Copy the entire content
-cat kubeconfig-base64.txt
-
-# Update GitHub secret
-# Ensure NO line breaks when pasting
-```
-
----
-
-### Issue: Port already in use
-
-**Symptom:** Workflow fails with "Port 3100 already allocated"
-
-**Solution:**
-
-```bash
-# View current port allocations
-kubectl get configmap feature-branch-port-mappings -n default -o yaml
-
-# Manually free a port (if branch is deleted)
-kubectl patch configmap feature-branch-port-mappings -n default \
-  --type json \
-  -p '[{"op": "remove", "path": "/data/<branch-name>"}]'
-```
-
----
+Check that the workflow's API endpoint has a valid public TLS certificate and
+that its environment token is current. For port allocation, inspect the
+Service and cluster events. Kubernetes releases a preview NodePort when the
+Service is deleted. Confirm the tunnel route is gone before deleting the Service
+during recovery.
 
 ## 🔒 Security Best Practices
 

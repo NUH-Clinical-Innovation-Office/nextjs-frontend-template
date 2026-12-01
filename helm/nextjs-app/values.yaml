@@ -5,6 +5,7 @@ image:
   repository: nextjs-frontend-template
   pullPolicy: IfNotPresent
   tag: "latest"
+  digest: ""
 
 imagePullSecrets:
   - name: ghcr-secret

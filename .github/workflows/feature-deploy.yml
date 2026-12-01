@@ -2,7 +2,26 @@ name: Feature Branch Deploy
 
 on:
   workflow_call:
+    secrets:
+      PREVIEW_KUBECONFIG_SERVER:
+        required: true
+      PREVIEW_KUBECONFIG_TOKEN:
+        required: true
+      PREVIEW_CLOUDFLARE_API_TOKEN:
+        required: true
+      PREVIEW_CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      PREVIEW_CLOUDFLARE_TUNNEL_ID:
+        required: true
+      PREVIEW_GHCR_USERNAME:
+        required: true
+      PREVIEW_GHCR_TOKEN:
+        required: true
     inputs:
+      image_digest:
+        description: "Immutable Docker image digest"
+        required: true
+        type: string
       image_tag:
         description: "Docker image tag to deploy"
         required: true
@@ -27,53 +46,61 @@ jobs:
     outputs:
       branch_name: ${{ github.ref_name }}
       node_port: ${{ steps.allocate-port.outputs.PORT }}
-      deployment_url: https://${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.CLOUDFLARE_DOMAIN }}
+      deployment_url: https://${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.PREVIEW_CLOUDFLARE_DOMAIN }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Check branch still points to this commit
+        id: branch-check
+        uses: actions/github-script@v9
+        env:
+          PREVIEW_BRANCH: ${{ github.ref_name }}
+        with:
+          script: |
+            try {
+              const { data } = await github.rest.repos.getBranch({
+                owner: context.repo.owner, repo: context.repo.repo, branch: process.env.PREVIEW_BRANCH
+              });
+              core.setOutput('current', String(data.commit.sha === context.sha));
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.setOutput('current', 'false');
+            }
+
       - name: Validate required secrets
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
+        env:
+          PREVIEW_KUBECONFIG_SERVER: ${{ secrets.PREVIEW_KUBECONFIG_SERVER }}
+          PREVIEW_KUBECONFIG_TOKEN: ${{ secrets.PREVIEW_KUBECONFIG_TOKEN }}
+          PREVIEW_CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          PREVIEW_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PREVIEW_CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_CLOUDFLARE_TUNNEL_ID: ${{ secrets.PREVIEW_CLOUDFLARE_TUNNEL_ID }}
+          PREVIEW_GHCR_USERNAME: ${{ secrets.PREVIEW_GHCR_USERNAME }}
+          PREVIEW_GHCR_TOKEN: ${{ secrets.PREVIEW_GHCR_TOKEN }}
+          PREVIEW_CLOUDFLARE_DOMAIN: ${{ vars.PREVIEW_CLOUDFLARE_DOMAIN }}
         run: |
-          MISSING_SECRETS=()
-
-          if [ -z "${{ secrets.KUBECONFIG_SERVER }}" ]; then
-            MISSING_SECRETS+=("KUBECONFIG_SERVER")
-          fi
-          if [ -z "${{ secrets.KUBECONFIG_TOKEN }}" ]; then
-            MISSING_SECRETS+=("KUBECONFIG_TOKEN")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_API_TOKEN")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_ACCOUNT_ID")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_TUNNEL_ID }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_TUNNEL_ID")
-          fi
-          if [ -z "${{ vars.CLOUDFLARE_DOMAIN }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_DOMAIN")
-          fi
-
-          if [ ${#MISSING_SECRETS[@]} -gt 0 ]; then
-            echo "✗ ERROR: Missing required secrets:"
-            printf '  - %s\n' "${MISSING_SECRETS[@]}"
-            echo ""
-            echo "Please configure these secrets in your repository settings."
-            exit 1
-          fi
-
-          echo "✓ All required secrets are configured"
+          for name in PREVIEW_KUBECONFIG_SERVER PREVIEW_KUBECONFIG_TOKEN \
+            PREVIEW_CLOUDFLARE_API_TOKEN PREVIEW_CLOUDFLARE_ACCOUNT_ID \
+            PREVIEW_CLOUDFLARE_TUNNEL_ID PREVIEW_GHCR_USERNAME PREVIEW_GHCR_TOKEN \
+            PREVIEW_CLOUDFLARE_DOMAIN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing preview credential or domain: $name"
+              exit 1
+            fi
+          done
 
       - name: Install Helm
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         uses: azure/setup-helm@v5
         with:
           version: "v4.3.2"
 
       - name: Setup Kubernetes config
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         env:
-          KUBE_SERVER: ${{ secrets.KUBECONFIG_SERVER }}
-          KUBE_TOKEN: ${{ secrets.KUBECONFIG_TOKEN }}
+          KUBE_SERVER: ${{ secrets.PREVIEW_KUBECONFIG_SERVER }}
+          KUBE_TOKEN: ${{ secrets.PREVIEW_KUBECONFIG_TOKEN }}
         run: |
           mkdir -p ~/.kube
           touch ~/.kube/config
@@ -86,49 +113,60 @@ jobs:
           kubectl config use-context prod
 
       - name: Determine preview identity
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         id: branch-name
         env:
           PREVIEW_BRANCH: ${{ github.ref_name }}
         run: python3 .github/scripts/preview_identity.py
 
-      - name: Copy GHCR secret to feature namespace
+      - name: Prepare preview namespace and image pull secret
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
+        env:
+          PREVIEW_NAMESPACE: ${{ steps.branch-name.outputs.NAMESPACE }}
+          PREVIEW_GHCR_USERNAME: ${{ secrets.PREVIEW_GHCR_USERNAME }}
+          PREVIEW_GHCR_TOKEN: ${{ secrets.PREVIEW_GHCR_TOKEN }}
         run: |
-          NAMESPACE="${{ steps.branch-name.outputs.NAMESPACE }}"
+          kubectl get namespace "$PREVIEW_NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$PREVIEW_NAMESPACE"
+          kubectl create secret docker-registry ghcr-secret -n "$PREVIEW_NAMESPACE" \
+            --docker-server=ghcr.io --docker-username="$PREVIEW_GHCR_USERNAME" \
+            --docker-password="$PREVIEW_GHCR_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
 
-          # Create namespace only if it doesn't exist (avoids patching pre-existing ns)
-          kubectl get namespace "$NAMESPACE" &>/dev/null || \
-            kubectl create namespace "$NAMESPACE"
-
-          # Copy ghcr-secret from main namespace to feature namespace only if it doesn't exist
-          if ! kubectl get secret ghcr-secret -n "$NAMESPACE" &>/dev/null; then
-            kubectl get secret ghcr-secret -n ${{ github.event.repository.name }} -o yaml | \
-              sed "s/namespace: ${{ github.event.repository.name }}/namespace: $NAMESPACE/" | \
-              kubectl apply -f -
-            echo "✓ Copied ghcr-secret to $NAMESPACE"
-          else
-            echo "✓ Secret ghcr-secret already exists in $NAMESPACE"
-          fi
+      - name: Log in to GHCR
+        if: steps.branch-check.outputs.current == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Deploy with Helm
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         id: helm-deploy
+        env:
+          NAMESPACE: ${{ steps.branch-name.outputs.NAMESPACE }}
+          RELEASE: ${{ steps.branch-name.outputs.RELEASE }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
-          IMAGE_NAME_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          NAMESPACE="${{ steps.branch-name.outputs.NAMESPACE }}"
+          IMAGE_NAME_LOWER="${GITHUB_REPOSITORY,,}"
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 
           # Helm 4 defaults to server-side apply, which requires namespace patch permission.
-          helm upgrade --install ${{ steps.branch-name.outputs.RELEASE }} ./helm/nextjs-app \
+          python3 .github/scripts/deployment_lock.py --image "$REGISTRY/$IMAGE_NAME_LOWER@$IMAGE_DIGEST" preview \
+            helm upgrade --install "$RELEASE" ./helm/nextjs-app \
             -n "$NAMESPACE" \
             --create-namespace \
             -f ./helm/nextjs-app/values-feature.yaml \
-            --set image.tag=${{ inputs.image_tag }} \
-            --set "image.repository=${{ env.REGISTRY }}/${IMAGE_NAME_LOWER}" \
+            --set-string "image.tag=$IMAGE_TAG" \
+            --set-string "image.digest=$IMAGE_DIGEST" \
+            --set "image.repository=$REGISTRY/$IMAGE_NAME_LOWER" \
             --set service.nodePort=0 \
             --server-side=false \
             --wait=legacy \
             --timeout 10m
 
       - name: Show failed deployment status
-        if: ${{ failure() && steps.helm-deploy.outcome == 'failure' }}
+        if: ${{ failure() && steps.branch-check.outputs.current == 'true' && steps.helm-deploy.outcome == 'failure' }}
         env:
           PREVIEW_NAMESPACE: ${{ steps.branch-name.outputs.NAMESPACE }}
         run: |
@@ -136,6 +174,7 @@ jobs:
           kubectl get events -n "$PREVIEW_NAMESPACE" --sort-by=.lastTimestamp --request-timeout=15s || true
 
       - name: Read allocated feature port
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         id: allocate-port
         env:
           PREVIEW_NAMESPACE: ${{ steps.branch-name.outputs.NAMESPACE }}
@@ -150,31 +189,34 @@ jobs:
           echo "PORT=$PORT" >> "$GITHUB_OUTPUT"
 
       - name: Verify deployment
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         run: |
           NAMESPACE="${{ steps.branch-name.outputs.NAMESPACE }}"
           kubectl rollout status deployment/${{ steps.branch-name.outputs.RELEASE }} -n "$NAMESPACE" --timeout=1m
 
       - name: Create Cloudflare Tunnel route
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
-          TUNNEL_HOSTNAME: ${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.CLOUDFLARE_DOMAIN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PREVIEW_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_TUNNEL_ID: ${{ secrets.PREVIEW_CLOUDFLARE_TUNNEL_ID }}
+          TUNNEL_HOSTNAME: ${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.PREVIEW_CLOUDFLARE_DOMAIN }}
           TUNNEL_SERVICE: http://localhost:${{ steps.allocate-port.outputs.PORT }}
         run: python3 .github/scripts/tunnel_route.py
 
       - name: Create Cloudflare DNS record
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
-          CLOUDFLARE_DOMAIN: ${{ vars.CLOUDFLARE_DOMAIN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_TUNNEL_ID: ${{ secrets.PREVIEW_CLOUDFLARE_TUNNEL_ID }}
+          CLOUDFLARE_DOMAIN: ${{ vars.PREVIEW_CLOUDFLARE_DOMAIN }}
         run: |
           FULL_HOSTNAME="${{ steps.branch-name.outputs.HOST_LABEL }}.${CLOUDFLARE_DOMAIN}"
 
           echo "Creating DNS CNAME record for: $FULL_HOSTNAME"
 
           # Get Zone ID for the domain
-          ZONE_RESPONSE=$(curl -s -X GET \
+          ZONE_RESPONSE=$(curl --fail-with-body --silent --show-error --retry 4 --retry-all-errors -X GET \
             "https://api.cloudflare.com/client/v4/zones?name=${CLOUDFLARE_DOMAIN}" \
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             -H "Content-Type: application/json")
@@ -190,16 +232,17 @@ jobs:
           echo "✓ Found Zone ID: $ZONE_ID"
 
           # Check if DNS record already exists
-          EXISTING_RECORD=$(curl -s -X GET \
+          EXISTING_RECORD=$(curl --fail-with-body --silent --show-error --retry 4 --retry-all-errors -X GET \
             "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records?type=CNAME&name=${FULL_HOSTNAME}" \
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             -H "Content-Type: application/json")
 
+          echo "$EXISTING_RECORD" | jq -e '.success == true and .result_info.total_pages <= 1' >/dev/null
           RECORD_ID=$(echo "$EXISTING_RECORD" | jq -r '.result[0].id // empty')
 
           if [ -n "$RECORD_ID" ]; then
             echo "✓ DNS record already exists, updating it"
-            UPDATE_RESPONSE=$(curl -s -X PUT \
+            UPDATE_RESPONSE=$(curl --fail-with-body --silent --show-error --retry 4 --retry-all-errors -X PUT \
               "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records/$RECORD_ID" \
               -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
               -H "Content-Type: application/json" \
@@ -220,7 +263,7 @@ jobs:
             fi
           else
             echo "Creating new DNS record"
-            CREATE_RESPONSE=$(curl -s -X POST \
+            CREATE_RESPONSE=$(curl --fail-with-body --silent --show-error -X POST \
               "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records" \
               -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
               -H "Content-Type: application/json" \
@@ -242,9 +285,11 @@ jobs:
           fi
 
       - name: Create GitHub deployment
+        if: ${{ steps.branch-check.outputs.current == 'true' }}
         uses: actions/github-script@v9
         env:
-          DEPLOYMENT_URL: https://${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.CLOUDFLARE_DOMAIN }}
+          DEPLOYMENT_URL: https://${{ steps.branch-name.outputs.HOST_LABEL }}.${{ vars.PREVIEW_CLOUDFLARE_DOMAIN }}
+          DEPLOYMENT_ENVIRONMENT: preview-${{ steps.branch-name.outputs.HOST_LABEL }}
         with:
           script: |
             const deploymentUrl = process.env.DEPLOYMENT_URL;
@@ -255,7 +300,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               ref: context.sha,
-              environment: branchName,
+              environment: process.env.DEPLOYMENT_ENVIRONMENT,
               transient_environment: true,
               production_environment: false,
               auto_merge: false,

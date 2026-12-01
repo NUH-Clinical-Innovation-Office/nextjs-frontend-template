@@ -10,7 +10,7 @@ Next.js 16 with App Router. React 19.
 
 This template is a standalone frontend with **no backend API calls** currently implemented. The following configuration is pre-wired for when a backend is integrated.
 
-The proxy at `src/proxy.ts` already reads `process.env.API_URL` at request time and includes it in the CSP `connect-src` directive, so once a backend is wired up, the browser will be allowed to call it without further config.
+The proxy at `src/proxy.ts` already uses the validated server `API_URL` and includes it in the CSP `connect-src` directive, so once a backend is wired up, the browser will be allowed to call it without further config.
 
 ## Proxy Configuration
 
@@ -31,7 +31,7 @@ This avoids exposing the backend URL to the browser and avoids CORS issues. Clie
 
 ## Environment Variables
 
-Environment variables are validated at runtime using Zod schemas in `src/lib/env.ts`. Access them via `import { env } from '@/lib/env'`.
+Environment variables are validated at runtime using Zod schemas in `src/lib/env.ts`. Access server values via `import { env } from '@/lib/env'`. Browser values use `import { publicEnv } from '@/lib/public-env'`. Next.js embeds public values at build time, so rebuild the image when they change.
 
 ### Client-side (NEXT_PUBLIC_ prefix, browser-safe)
 
@@ -48,6 +48,7 @@ Environment variables are validated at runtime using Zod schemas in `src/lib/env
 | `API_URL` | `string` (optional) | — | Server-side API endpoint (not exposed to browser) |
 | `API_SECRET` | `string` (optional, min 32 chars) | — | Server-side API authentication key |
 | `API_TIMEOUT` | `number` (parsed from string) | `10000` | API request timeout in milliseconds |
+| `METRICS_ENABLED` | `true` or `false` | `true` | Start the metrics listener and default collectors. Helm sets this from `metrics.enabled`. |
 | `METRICS_PORT` | `number` (parsed from string) | `9464` | Port the Prometheus `/metrics` HTTP listener binds to (started by `src/instrumentation.ts`) |
 | `METRICS_PATH` | `string` | `/metrics` | Path on that port where `prom-client` exposes metrics |
 

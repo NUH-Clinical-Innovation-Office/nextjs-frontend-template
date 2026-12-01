@@ -2,6 +2,11 @@ name: Reusable Docker Build & Push
 
 on:
   workflow_call:
+    secrets:
+      DHI_REGISTRY_USERNAME:
+        required: true
+      DHI_REGISTRY_PASSWORD:
+        required: true
     inputs:
       bun_version:
         description: "Bun version to use (extracted from package.json by caller)"
@@ -36,6 +41,9 @@ on:
       image_tag:
         description: "The generated image tag"
         value: ${{ jobs.docker.outputs.image_tag }}
+      image_digest:
+        description: "The immutable multi-platform image digest"
+        value: ${{ jobs.docker.outputs.image_digest }}
       image_name:
         description: "The full image name (lowercase)"
         value: ${{ jobs.docker.outputs.image_name }}
@@ -49,6 +57,7 @@ jobs:
       contents: read
       packages: write
     outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
       image_tag: ${{ steps.generate-tag.outputs.TAG }}
       image_name: ${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}
     steps:
@@ -75,31 +84,30 @@ jobs:
 
       - name: Determine image name
         id: image-name
+        env:
+          IMAGE_NAME: ${{ inputs.image_name || github.repository }}
         run: |
-          if [ -n "${{ inputs.image_name }}" ]; then
-            IMAGE_NAME="${{ inputs.image_name }}"
-          else
-            IMAGE_NAME="${{ github.repository }}"
+          IMAGE_NAME_LOWER="${IMAGE_NAME,,}"
+          if [[ ! "$IMAGE_NAME_LOWER" =~ ^[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+$ ]]; then
+            echo "::error::Invalid image repository"
+            exit 1
           fi
-          IMAGE_NAME_LOWER=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE_NAME_LOWER=$IMAGE_NAME_LOWER" >> $GITHUB_OUTPUT
-
-      - name: Sanitize branch name
-        id: branch-name
-        run: |
-          BRANCH_NAME="${{ github.ref_name }}"
-          SANITIZED_BRANCH=$(echo "$BRANCH_NAME" | sed 's/\//-/g' | tr '[:upper:]' '[:lower:]')
-          echo "SANITIZED=$SANITIZED_BRANCH" >> $GITHUB_OUTPUT
+          echo "IMAGE_NAME_LOWER=$IMAGE_NAME_LOWER" >> "$GITHUB_OUTPUT"
 
       - name: Generate image tag
         id: generate-tag
+        env:
+          TAG_PREFIX: ${{ inputs.tag_prefix || github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag_prefix }}" ]; then
-            TAG="${{ inputs.tag_prefix }}-${{ github.sha }}"
-          else
-            TAG="${{ steps.branch-name.outputs.SANITIZED }}-${{ github.sha }}"
+          PREFIX=$(printf '%s' "${TAG_PREFIX,,}" | LC_ALL=C tr -cs 'a-z0-9_.-' '-')
+          PREFIX=$(printf '%s' "$PREFIX" | sed -E 's/^[^a-z0-9]+//')
+          PREFIX="${PREFIX:-ref}"
+          TAG="${PREFIX:0:87}-$GITHUB_SHA"
+          if [[ ! "$TAG" =~ ^[a-z0-9][a-z0-9_.-]*-[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid image tag"
+            exit 1
           fi
-          echo "TAG=$TAG" >> $GITHUB_OUTPUT
+          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Extract metadata
         id: meta
@@ -108,7 +116,6 @@ jobs:
           images: ${{ inputs.registry }}/${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}
           tags: |
             type=ref,event=branch
-            type=sha,prefix=${{ steps.branch-name.outputs.SANITIZED }}-,format=long
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=${{ steps.generate-tag.outputs.TAG }}
 
@@ -120,11 +127,14 @@ jobs:
 
       - name: Determine DHI Bun series tag
         id: dhi-bun-tag
+        env:
+          BUN_VERSION: ${{ inputs.bun_version }}
         run: |
-          DHI_BUN_TAG=$(echo "${{ inputs.bun_version }}" | cut -d. -f1,2)
+          DHI_BUN_TAG=$(cut -d. -f1,2 <<< "$BUN_VERSION")
           echo "tag=${DHI_BUN_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -142,6 +152,11 @@ jobs:
           platforms: ${{ inputs.platforms }}
 
       - name: Output image details
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          IMAGE_NAME: ${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}
+          IMAGE_TAG: ${{ steps.generate-tag.outputs.TAG }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
-          echo "Image: ${{ inputs.registry }}/${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}:${{ steps.generate-tag.outputs.TAG }}"
-          echo "Platforms: ${{ inputs.platforms }}"
+          echo "Image: $REGISTRY/$IMAGE_NAME:$IMAGE_TAG"
+          echo "Platforms: $PLATFORMS"

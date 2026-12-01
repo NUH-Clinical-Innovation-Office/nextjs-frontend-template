@@ -45,7 +45,7 @@ When adding a knob, add it to `values.yaml` first, then override as needed.
 | | feature | staging | production |
 |---|---|---|---|
 | `replicaCount` | 1 | 1 | 2 |
-| `image.tag` | `feature` (CI overrides) | `staging` | `latest` |
+| `image.tag` | CI supplies a commit tag | CI supplies a commit tag | CI supplies a commit tag |
 | `image.pullPolicy` | IfNotPresent | IfNotPresent | Always |
 | `service.nodePort` | allocated per branch | 30002 | 30001 |
 | `autoscaling` | off | off | on (1–2, CPU 60%) |
@@ -91,8 +91,9 @@ Bump `version` in `Chart.yaml` when templates or default values change
 deploy failures are slower to debug than a local render.
 
 ```bash
-helm lint ./helm/nextjs-app
+helm lint ./helm/nextjs-app --set image.tag=main-0123456789012345678901234567890123456789
 helm template test ./helm/nextjs-app \
   -f ./helm/nextjs-app/values.yaml \
-  -f ./helm/nextjs-app/values-staging.yaml
+  -f ./helm/nextjs-app/values-staging.yaml \
+  --set image.tag=main-0123456789012345678901234567890123456789
 ```

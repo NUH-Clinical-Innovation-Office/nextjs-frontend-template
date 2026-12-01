@@ -7,9 +7,9 @@ on:
         description: "Docker image tag to deploy"
         required: true
         type: string
-      bun_version:
-        description: "Bun version to use"
-        required: false
+      image_digest:
+        description: "Scanned image index digest"
+        required: true
         type: string
 
 env:
@@ -18,9 +18,13 @@ env:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     name: Deploy to Production
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
     environment:
       name: production
       url: https://${{ github.event.repository.name }}.${{ vars.CLOUDFLARE_DOMAIN }}
@@ -33,39 +37,24 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Validate required secrets
+      - name: Validate environment configuration
+        env:
+          KUBECONFIG_SERVER: ${{ secrets.KUBECONFIG_SERVER }}
+          KUBECONFIG_TOKEN: ${{ secrets.KUBECONFIG_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
+          CLOUDFLARE_DOMAIN: ${{ vars.CLOUDFLARE_DOMAIN }}
         run: |
-          MISSING_SECRETS=()
-
-          if [ -z "${{ secrets.KUBECONFIG_SERVER }}" ]; then
-            MISSING_SECRETS+=("KUBECONFIG_SERVER")
-          fi
-          if [ -z "${{ secrets.KUBECONFIG_TOKEN }}" ]; then
-            MISSING_SECRETS+=("KUBECONFIG_TOKEN")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_API_TOKEN")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_ACCOUNT_ID")
-          fi
-          if [ -z "${{ secrets.CLOUDFLARE_TUNNEL_ID }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_TUNNEL_ID")
-          fi
-          if [ -z "${{ vars.CLOUDFLARE_DOMAIN }}" ]; then
-            MISSING_SECRETS+=("CLOUDFLARE_DOMAIN")
-          fi
-
-          if [ ${#MISSING_SECRETS[@]} -gt 0 ]; then
-            echo "✗ ERROR: Missing required secrets:"
-            printf '  - %s\n' "${MISSING_SECRETS[@]}"
-            echo ""
-            echo "Please configure these secrets in your repository settings."
-            exit 1
-          fi
-
-          echo "✓ All required secrets are configured"
+          for name in KUBECONFIG_SERVER KUBECONFIG_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_TUNNEL_ID CLOUDFLARE_DOMAIN; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Configure $name in the GitHub deployment environment"
+              exit 1
+            fi
+          done
 
       - name: Install Helm
         uses: azure/setup-helm@v5
@@ -87,32 +76,32 @@ jobs:
           kubectl config set-context prod --cluster=prod --user=deployer
           kubectl config use-context prod
 
-      - name: Copy GHCR secret to production namespace
-        run: |
-          # Create namespace only if it doesn't exist (avoids patching pre-existing ns)
-          kubectl get namespace ${{ github.event.repository.name }} &>/dev/null || \
-            kubectl create namespace ${{ github.event.repository.name }}
-
-          # Copy ghcr-secret from main namespace to production namespace only if it doesn't exist
-          if ! kubectl get secret ghcr-secret -n ${{ github.event.repository.name }} &>/dev/null; then
-            kubectl get secret ghcr-secret -n nextjs-frontend-template -o yaml | \
-              sed "s/namespace: nextjs-frontend-template/namespace: ${{ github.event.repository.name }}/" | \
-              kubectl apply -f -
-            echo "✓ Copied ghcr-secret to ${{ github.event.repository.name }}"
-          else
-            echo "✓ Secret ghcr-secret already exists in ${{ github.event.repository.name }}"
-          fi
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Deploy with Helm
+        env:
+          APP_NAMESPACE: ${{ github.event.repository.name }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
-          IMAGE_NAME_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected a scanned OCI image digest"
+            exit 1
+          fi
 
-          helm upgrade --install nextjs-app ./helm/nextjs-app \
-            -n ${{ github.event.repository.name }} \
-            --create-namespace \
+          IMAGE_NAME_LOWER="${GITHUB_REPOSITORY,,}"
+          python3 .github/scripts/deployment_lock.py --image "$REGISTRY/$IMAGE_NAME_LOWER@$IMAGE_DIGEST" production \
+            helm upgrade --install nextjs-app ./helm/nextjs-app \
+            -n "$APP_NAMESPACE" \
             -f ./helm/nextjs-app/values-production.yaml \
-            --set image.tag=${{ inputs.image_tag }} \
-            --set "image.repository=${{ env.REGISTRY }}/${IMAGE_NAME_LOWER}" \
+            --set-string "image.tag=$IMAGE_TAG" \
+            --set-string "image.digest=$IMAGE_DIGEST" \
+            --set-string "image.repository=$REGISTRY/$IMAGE_NAME_LOWER" \
             --server-side=false \
             --wait=legacy \
             --timeout 10m
@@ -141,6 +130,7 @@ jobs:
           CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
           TUNNEL_HOSTNAME: ${{ github.event.repository.name }}.${{ vars.CLOUDFLARE_DOMAIN }}
           TUNNEL_SERVICE: http://localhost:${{ steps.allocate-port.outputs.PORT }}
+          TUNNEL_LOCK_NAMESPACE: github-deploy-locks
         run: python3 .github/scripts/tunnel_route.py
 
       - name: Create Cloudflare DNS record

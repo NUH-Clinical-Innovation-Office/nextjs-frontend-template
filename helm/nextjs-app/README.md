@@ -14,27 +14,27 @@ This Helm chart deploys the Next.js application to Kubernetes.
 
 ```bash
 # Build the image
-docker build -t your-registry/nextjs-frontend-template:latest .
+docker build -t your-registry/nextjs-frontend-template:main-0123456789012345678901234567890123456789 .
 
 # Push to your registry
-docker push your-registry/nextjs-frontend-template:latest
+docker push your-registry/nextjs-frontend-template:main-0123456789012345678901234567890123456789
 ```
 
 ### 2. Install the Chart
 
 ```bash
-# Install with default values
-helm install nextjs-app ./helm/nextjs-app
+# Install with a commit-based image tag
+helm install nextjs-app ./helm/nextjs-app --set image.tag=main-0123456789012345678901234567890123456789
 
 # Install with custom values
 helm install nextjs-app ./helm/nextjs-app \
   --set image.repository=your-registry/nextjs-frontend-template \
-  --set image.tag=v1.0.0 \
+  --set image.tag=main-0123456789012345678901234567890123456789 \
   --set ingress.enabled=true \
   --set ingress.hosts[0].host=example.com
 
 # Install with custom values file
-helm install nextjs-app ./helm/nextjs-app -f custom-values.yaml
+helm install nextjs-app ./helm/nextjs-app -f custom-values.yaml --set image.tag=main-0123456789012345678901234567890123456789
 ```
 
 ### 3. Verify Installation
@@ -58,7 +58,8 @@ The following table lists the configurable parameters:
 |-----------|-------------|---------|
 | `replicaCount` | Number of replicas | `2` |
 | `image.repository` | Image repository | `nextjs-frontend-template` |
-| `image.tag` | Image tag | `latest` |
+| `image.digest` | Optional immutable image digest (`sha256:` plus 64 lowercase hex characters) | `""` |
+| `image.tag` | Image tag, required in `{branch}-{40-character commit SHA}` format | `latest` (must override) |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
 | `service.type` | Service type | `ClusterIP` |
 | `service.port` | Service port | `80` |
@@ -93,7 +94,7 @@ ingress:
 ```
 
 ```bash
-helm upgrade nextjs-app ./helm/nextjs-app -f values-production.yaml
+helm upgrade nextjs-app ./helm/nextjs-app -f values-production.yaml --set image.tag=main-0123456789012345678901234567890123456789
 ```
 
 ### Enable Autoscaling
@@ -136,10 +137,10 @@ env:
 
 ```bash
 # Upgrade with new image version
-helm upgrade nextjs-app ./helm/nextjs-app --set image.tag=v1.1.0
+helm upgrade nextjs-app ./helm/nextjs-app --set image.tag=main-0123456789012345678901234567890123456789
 
 # Upgrade with new values file
-helm upgrade nextjs-app ./helm/nextjs-app -f new-values.yaml
+helm upgrade nextjs-app ./helm/nextjs-app -f new-values.yaml --set image.tag=main-0123456789012345678901234567890123456789
 ```
 
 ## Uninstalling
@@ -183,3 +184,5 @@ kubectl exec -it deployment/nextjs-app -- sh
 kubectl get hpa
 kubectl describe hpa nextjs-app
 ```
+
+The chart requires a commit-based image tag. Override `image.tag` for every install, upgrade, lint, and render. CI supplies the tag. `metrics.enabled: false` also disables the application listener and its default collectors.

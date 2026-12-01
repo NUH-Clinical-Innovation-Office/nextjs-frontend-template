@@ -29,13 +29,12 @@ def update_config(config, hostname, service=None):
 
 
 @contextmanager
-def tunnel_lock(account, tunnel, timeout=180):
-    digest = hashlib.sha256(f"{account}/{tunnel}".encode()).hexdigest()[:24]
-    name = f"cloudflare-tunnel-lock-{digest}"
+def configmap_lock(name, namespace, timeout, *, kubeconfig=None, retain_on_error=False):
+    kubectl = ["kubectl", "--kubeconfig", kubeconfig] if kubeconfig else ["kubectl"]
     manifest = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
-        "metadata": {"name": name, "namespace": "default"},
+        "metadata": {"name": name, "namespace": namespace},
         "data": {
             "run": f"{os.environ.get('GITHUB_REPOSITORY', 'local')}/{os.environ.get('GITHUB_RUN_ID', 'local')}",
         },
@@ -43,29 +42,40 @@ def tunnel_lock(account, tunnel, timeout=180):
     deadline = time.monotonic() + timeout
     while True:
         result = subprocess.run(
-            ["kubectl", "create", "-f", "-", "--request-timeout=15s"],
+            [*kubectl, "create", "-f", "-", "--request-timeout=15s"],
             input=json.dumps(manifest), text=True, capture_output=True, timeout=20,
         )
         if result.returncode == 0:
             break
         if "AlreadyExists" not in result.stderr:
-            raise RuntimeError("Could not acquire the tunnel lock. Check ConfigMap permissions.")
+            raise RuntimeError(f"Could not acquire lock {namespace}/{name}. Check ConfigMap permissions.")
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"Tunnel lock {name} is held. Check its run before recovering it.")
+            raise TimeoutError(f"Lock {namespace}/{name} is held. Check its run before recovering it.")
         time.sleep(1)
 
-    # Never expire or steal a lock. A paused writer or an uncertain HTTP outcome
-    # could otherwise overwrite the next writer. Failed runs require recovery.
+    release = True
     try:
         yield
     except BaseException:
-        print(f"Retaining tunnel lock {name}. Verify the owning run has stopped before recovery.")
+        release = not retain_on_error
+        if not release:
+            print(f"Retaining tunnel lock {namespace}/{name}. Verify the owning run has stopped before recovery.")
         raise
-    else:
-        subprocess.run(
-            ["kubectl", "delete", "configmap", name, "-n", "default", "--request-timeout=15s"],
-            check=True, capture_output=True, text=True, timeout=20,
-        )
+    finally:
+        if release:
+            subprocess.run(
+                [*kubectl, "delete", "configmap", name, "-n", namespace, "--request-timeout=15s"],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+
+
+def tunnel_lock(account, tunnel, timeout=180):
+    digest = hashlib.sha256(f"{account}/{tunnel}".encode()).hexdigest()[:24]
+    namespace = os.environ.get("TUNNEL_LOCK_NAMESPACE", "default")
+    # An uncertain remote PUT must stop other writers until recovery.
+    return configmap_lock(
+        f"cloudflare-tunnel-lock-{digest}", namespace, timeout, retain_on_error=True,
+    )
 
 
 def cloudflare_request(url, token, payload=None):
@@ -97,6 +107,10 @@ def update_route(account, tunnel, token, hostname, service=None):
         current = cloudflare_request(url, token)["config"]
         updated = update_config(current, hostname, service)
         cloudflare_request(url, token, {"config": updated})
+        if service is None:
+            active = cloudflare_request(url, token)["config"]
+            if any(rule.get("hostname") == hostname for rule in active["ingress"]):
+                raise RuntimeError("Cloudflare still reports the old hostname in the tunnel route table.")
 
 
 if __name__ == "__main__":

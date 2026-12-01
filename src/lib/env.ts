@@ -4,13 +4,6 @@ import { z } from 'zod';
 // Parsing happens at module load, so a bad environment fails the process on
 // startup rather than at the first request that reads a variable.
 
-// NEXT_PUBLIC_ variables reach the browser, so nothing secret belongs here.
-const clientSchema = z.object({
-  NEXT_PUBLIC_APP_URL: z.string().default('http://localhost:3000'),
-
-  NEXT_PUBLIC_API_URL: z.string().default('http://localhost:3000/api'),
-});
-
 const serverSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
@@ -30,6 +23,11 @@ const serverSchema = z.object({
   // Prometheus metrics server (consumed by src/instrumentation.ts).
   // Defaults to 9464 to match the ServiceMonitor selector in
   // helm/nextjs-app/templates/servicemonitor.yaml.
+  METRICS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+
   METRICS_PORT: z
     .string()
     .default('9464')
@@ -39,10 +37,8 @@ const serverSchema = z.object({
   METRICS_PATH: z.string().startsWith('/').default('/metrics'),
 });
 
-const envSchema = clientSchema.merge(serverSchema);
-
 function validateEnv() {
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = serverSchema.safeParse(process.env);
 
   if (!parsed.success) {
     console.error('❌ Invalid environment variables:');
@@ -55,7 +51,7 @@ function validateEnv() {
 
 export const env = validateEnv();
 
-export type Env = z.infer<typeof envSchema>;
+export type Env = z.infer<typeof serverSchema>;
 
 export const isProduction = env.NODE_ENV === 'production';
 
