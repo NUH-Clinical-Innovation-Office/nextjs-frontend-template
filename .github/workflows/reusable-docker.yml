@@ -9,7 +9,7 @@ on:
         required: true
       STABLE_GHCR_PUBLISH_TOKEN:
         description: "Supplied by the protected stable-registry environment"
-        required: false
+        required: true
     inputs:
       bun_version:
         description: "Bun version to use (extracted from package.json by caller)"

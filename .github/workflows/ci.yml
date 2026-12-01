@@ -47,6 +47,7 @@ jobs:
     secrets:
       DHI_REGISTRY_USERNAME: ${{ secrets.DHI_REGISTRY_USERNAME }}
       DHI_REGISTRY_PASSWORD: ${{ secrets.DHI_REGISTRY_PASSWORD }}
+      STABLE_GHCR_PUBLISH_TOKEN: ${{ secrets.STABLE_GHCR_PUBLISH_TOKEN }}
 
   security-scan:
     name: Security Scan
@@ -95,6 +96,12 @@ jobs:
     with:
       image_tag: ${{ needs.docker.outputs.image_tag }}
       image_digest: ${{ needs.docker.outputs.image_digest }}
+    secrets:
+      KUBECONFIG_SERVER: ${{ secrets.KUBECONFIG_SERVER }}
+      KUBECONFIG_TOKEN: ${{ secrets.KUBECONFIG_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
 
   deploy-production:
     name: Deploy to Production
@@ -108,3 +115,9 @@ jobs:
     with:
       image_tag: ${{ needs.docker.outputs.image_tag }}
       image_digest: ${{ needs.docker.outputs.image_digest }}
+    secrets:
+      KUBECONFIG_SERVER: ${{ secrets.KUBECONFIG_SERVER }}
+      KUBECONFIG_TOKEN: ${{ secrets.KUBECONFIG_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
