@@ -54,7 +54,17 @@ test.describe('Singapore locale', () => {
   test.use({ locale: 'en-SG', timezoneId: 'America/Los_Angeles' });
 
   test('calendar hydrates across locales and timezones', async ({ page }) => {
-    await page.clock.setFixedTime(new Date('2026-01-01T00:01:00Z'));
+    // Playwright's fixed clock returns plain Dates when DayPicker constructs a time-zone subclass.
+    await page.addInitScript((fixedTime) => {
+      globalThis.Date = new Proxy(Date, {
+        construct(target, args, newTarget) {
+          return Reflect.construct(target, args.length ? args : [fixedTime], newTarget);
+        },
+        get(target, property, receiver) {
+          return property === 'now' ? () => fixedTime : Reflect.get(target, property, receiver);
+        },
+      });
+    }, Date.parse('2026-01-01T00:01:00Z'));
     await page.goto('/');
     await expect(page.getByText(/^Selected:/)).toBeVisible();
     await page.getByRole('button', { name: 'Go to the next month' }).click();
