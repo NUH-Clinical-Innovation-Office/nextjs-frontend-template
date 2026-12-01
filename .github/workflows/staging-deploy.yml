@@ -32,7 +32,7 @@ jobs:
       deployment_url: https://${{ github.event.repository.name }}-staging.${{ vars.CLOUDFLARE_DOMAIN }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Validate required secrets
         run: |
@@ -70,7 +70,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
         with:
-          version: "v3.22.1"
+          version: "v4.3.2"
 
       - name: Setup Kubernetes config
         env:
@@ -115,7 +115,8 @@ jobs:
             -f ./helm/nextjs-app/values-staging.yaml \
             --set image.tag=${{ inputs.image_tag }} \
             --set "image.repository=${{ env.REGISTRY }}/${IMAGE_NAME_LOWER}" \
-            --wait \
+            --server-side=false \
+            --wait=legacy \
             --timeout 10m
 
       - name: Verify deployment
