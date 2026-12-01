@@ -18,6 +18,10 @@ on:
       PREVIEW_GHCR_TOKEN:
         required: true
     inputs:
+      image_name:
+        description: "Preview image repository within GHCR"
+        required: true
+        type: string
       image_digest:
         description: "Immutable Docker image digest"
         required: true
@@ -27,15 +31,11 @@ on:
         required: true
         type: string
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
 jobs:
   deploy:
     name: Deploy Feature Branch
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     concurrency:
       group: preview-${{ github.repository }}-${{ github.ref_name }}
       cancel-in-progress: false
@@ -145,25 +145,12 @@ jobs:
         env:
           NAMESPACE: ${{ steps.branch-name.outputs.NAMESPACE }}
           RELEASE: ${{ steps.branch-name.outputs.RELEASE }}
+          IMAGE_REPOSITORY: ghcr.io/${{ inputs.image_name }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
-          IMAGE_NAME_LOWER="${GITHUB_REPOSITORY,,}"
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-
-          # Helm 4 defaults to server-side apply, which requires namespace patch permission.
-          python3 .github/scripts/deployment_lock.py --image "$REGISTRY/$IMAGE_NAME_LOWER@$IMAGE_DIGEST" preview \
-            helm upgrade --install "$RELEASE" ./helm/nextjs-app \
-            -n "$NAMESPACE" \
-            --create-namespace \
-            -f ./helm/nextjs-app/values-feature.yaml \
-            --set-string "image.tag=$IMAGE_TAG" \
-            --set-string "image.digest=$IMAGE_DIGEST" \
-            --set "image.repository=$REGISTRY/$IMAGE_NAME_LOWER" \
-            --set service.nodePort=0 \
-            --server-side=false \
-            --wait=legacy \
-            --timeout 10m
+          python3 .github/scripts/deployment_lock.py preview \
+            bash .github/scripts/deploy_release.sh preview "$RELEASE" "$NAMESPACE"
 
       - name: Show failed deployment status
         if: ${{ failure() && steps.branch-check.outputs.current == 'true' && steps.helm-deploy.outcome == 'failure' }}
@@ -187,12 +174,6 @@ jobs:
             exit 1
           fi
           echo "PORT=$PORT" >> "$GITHUB_OUTPUT"
-
-      - name: Verify deployment
-        if: ${{ steps.branch-check.outputs.current == 'true' }}
-        run: |
-          NAMESPACE="${{ steps.branch-name.outputs.NAMESPACE }}"
-          kubectl rollout status deployment/${{ steps.branch-name.outputs.RELEASE }} -n "$NAMESPACE" --timeout=1m
 
       - name: Create Cloudflare Tunnel route
         if: ${{ steps.branch-check.outputs.current == 'true' }}

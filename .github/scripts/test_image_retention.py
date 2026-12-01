@@ -42,7 +42,7 @@ class ImageRetentionTest(unittest.TestCase):
             version(10, [tag("feature", 10)]),
         ]
         candidates = image_retention.candidates(versions, {tag("feature", 5)}, {versions[5]["name"]}, NOW)
-        self.assertEqual([candidate[0] for candidate in candidates], [1, 10])
+        self.assertEqual([candidate.id for candidate in candidates], [1, 10])
 
     def test_protects_live_digests_and_tags_in_helm_manifests_and_hooks(self):
         roll_digest = f"sha256:{2:064x}"
@@ -56,7 +56,8 @@ class ImageRetentionTest(unittest.TestCase):
             {"items": [{"image": f"{IMAGE}:live", "imageID": f"containerd://{live_digest}"}]},
             {"items": [{"data": {"release": payload}}]},
         ]):
-            tags, digests = image_retention.protected_refs("config", ["-n", "app"], IMAGE)
+            workloads, manifests = image_retention.inventory("config", ["-n", "app"])
+        tags, digests = image_retention.protected_refs(workloads, manifests, IMAGE)
         self.assertEqual(tags, {"latest", "live", "main-one", "rollback-hook"})
         self.assertEqual(digests, {live_digest, roll_digest})
 
@@ -72,12 +73,30 @@ class ImageRetentionTest(unittest.TestCase):
         with patch.dict(os.environ, env), \
              patch.object(image_retention, "package_api", return_value="/versions"), \
              patch.object(image_retention, "deployment_lock", side_effect=lambda *_: nullcontext()), \
-             patch.object(image_retention, "protected_refs", side_effect=[
-                 (set(), set()), (set(), set()), RuntimeError("preview cluster unavailable"),
+             patch.object(image_retention, "inventory", side_effect=[
+                 ("", []), ("", []), RuntimeError("preview cluster unavailable"),
              ]), patch.object(image_retention, "json_command") as command:
             with self.assertRaisesRegex(RuntimeError, "preview cluster unavailable"):
                 image_retention.main()
         command.assert_not_called()
+
+    def test_dry_run_reports_both_packages_without_deleting(self):
+        env = {"GITHUB_REPOSITORY": "org/app", "RETENTION_DRY_RUN": "true"}
+        env.update({f"RETENTION_{scope.upper()}_KUBECONFIG": scope for scope in image_retention.SCOPES})
+        versions = [[version(1, [tag("feature", 1)])]]
+        with patch.dict(os.environ, env), \
+             patch.object(image_retention, "package_api", side_effect=lambda _, package: f"/{package}"), \
+             patch.object(image_retention, "deployment_lock", side_effect=lambda *_: nullcontext()), \
+             patch.object(image_retention, "inventory", return_value=("{}", [])), \
+             patch.object(image_retention, "json_command", return_value=versions) as command, \
+             patch.object(image_retention.subprocess, "run") as delete, \
+             patch("builtins.print") as report:
+            image_retention.main()
+
+        self.assertEqual([call.args[-1] for call in command.call_args_list],
+                         ["/app?per_page=100", "/app-preview?per_page=100"])
+        self.assertEqual(report.call_count, 2)
+        delete.assert_not_called()
 
     def test_package_api_uses_owner_specific_scope(self):
         for owner_type, scope in (("Organization", "orgs"), ("User", "users")):

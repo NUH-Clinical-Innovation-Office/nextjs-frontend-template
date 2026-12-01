@@ -6,7 +6,9 @@ on:
 jobs:
   cleanup:
     name: Cleanup Feature Branch Deployment
-    if: github.event.ref_type == 'branch' && github.event.ref != 'main'
+    if: |
+      github.event.ref_type == 'branch' && github.event.ref != 'main' &&
+      vars.PREVIEW_DEPLOY_ENABLED == 'true'
     concurrency:
       group: preview-${{ github.repository }}-${{ github.event.ref }}
       cancel-in-progress: false

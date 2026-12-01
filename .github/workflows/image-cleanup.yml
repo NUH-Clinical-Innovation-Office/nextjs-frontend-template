@@ -13,7 +13,9 @@ on:
 jobs:
   retention:
     name: Preserve live and rollback images
-    if: github.ref == 'refs/heads/main' && vars.REGISTRY_RETENTION_ENABLED == 'true'
+    if: |
+      github.ref == 'refs/heads/main' &&
+      (vars.REGISTRY_RETENTION_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: registry-retention
@@ -21,7 +23,6 @@ jobs:
       group: registry-retention
       cancel-in-progress: false
     permissions:
-      packages: write
       contents: read
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +56,8 @@ jobs:
 
       - name: Check deployments and Helm history before pruning
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.REGISTRY_RETENTION_TOKEN }}
           RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
-        run: python3 .github/scripts/image_retention.py
+        run: |
+          : "${GH_TOKEN:?Configure REGISTRY_RETENTION_TOKEN in the registry-retention environment}"
+          python3 .github/scripts/image_retention.py

@@ -43,6 +43,7 @@ jobs:
     with:
       bun_version: ${{ needs.extract-bun-version.outputs.bun_version }}
       platforms: linux/amd64,linux/arm64
+      image_name: ${{ github.ref == 'refs/heads/main' && github.repository || format('{0}-preview', github.repository) }}
     secrets:
       DHI_REGISTRY_USERNAME: ${{ secrets.DHI_REGISTRY_USERNAME }}
       DHI_REGISTRY_PASSWORD: ${{ secrets.DHI_REGISTRY_PASSWORD }}
@@ -55,11 +56,14 @@ jobs:
       packages: read
     uses: ./.github/workflows/reusable-security-scan.yml
     with:
+      image_name: ${{ needs.docker.outputs.image_name }}
       image_digest: ${{ needs.docker.outputs.image_digest }}
 
   deploy-feature:
     name: Deploy Feature Branch
-    if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+    if: |
+      startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' &&
+      vars.PREVIEW_DEPLOY_ENABLED == 'true'
     needs: [docker, security-scan]
     permissions:
       contents: read
@@ -67,6 +71,7 @@ jobs:
       deployments: write
     uses: ./.github/workflows/feature-deploy.yml
     with:
+      image_name: ${{ needs.docker.outputs.image_name }}
       image_tag: ${{ needs.docker.outputs.image_tag }}
       image_digest: ${{ needs.docker.outputs.image_digest }}
     secrets:

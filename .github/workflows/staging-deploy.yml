@@ -12,16 +12,12 @@ on:
         required: true
         type: string
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     concurrency:
       group: staging-deployment
       cancel-in-progress: false
@@ -89,26 +85,9 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
-          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Expected a scanned OCI image digest"
-            exit 1
-          fi
-
-          IMAGE_NAME_LOWER="${GITHUB_REPOSITORY,,}"
-          python3 .github/scripts/deployment_lock.py --image "$REGISTRY/$IMAGE_NAME_LOWER@$IMAGE_DIGEST" staging \
-            helm upgrade --install nextjs-app ./helm/nextjs-app \
-            -n "$APP_NAMESPACE" \
-            -f ./helm/nextjs-app/values-staging.yaml \
-            --set-string "image.tag=$IMAGE_TAG" \
-            --set-string "image.digest=$IMAGE_DIGEST" \
-            --set-string "image.repository=$REGISTRY/$IMAGE_NAME_LOWER" \
-            --server-side=false \
-            --wait=legacy \
-            --timeout 10m
-
-      - name: Verify deployment
-        run: |
-          kubectl rollout status deployment/nextjs-app -n ${{ github.event.repository.name }}-staging --timeout=1m
+          export IMAGE_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY,,}"
+          python3 .github/scripts/deployment_lock.py staging \
+            bash .github/scripts/deploy_release.sh staging nextjs-app "$APP_NAMESPACE"
 
       - name: Read allocated service port
         id: allocate-port

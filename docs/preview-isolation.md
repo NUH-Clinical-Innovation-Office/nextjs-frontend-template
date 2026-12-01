@@ -25,8 +25,8 @@ access within this cluster, including reading all Secrets. Provision a
 ServiceAccount token using your cluster's supported token issuance and rotation
 mechanism. Restrict API access to GitHub Actions as your infrastructure allows.
 Use a dedicated GHCR credential with only the package read access needed to pull
-preview images. It must not have package write access or access to other sensitive
-packages. The workflow creates or updates the pull secret in each preview
+images from `ghcr.io/OWNER/REPOSITORY-preview`. It must not have package write
+access or access to sensitive packages. The workflow creates or updates the pull secret in each preview
 namespace.
 
 Configure these GitHub Actions repository secrets:
@@ -37,7 +37,9 @@ Configure these GitHub Actions repository secrets:
 - `PREVIEW_GHCR_USERNAME` and `PREVIEW_GHCR_TOKEN` for the read-only package credential.
 
 Set the repository variable `PREVIEW_CLOUDFLARE_DOMAIN` to the dedicated zone
-name. Production and staging credentials must be environment secrets protected by
+name. Set `PREVIEW_DEPLOY_ENABLED=true` after provisioning the preview resources
+and configuring these credentials. Until then, CI still builds and scans preview
+images. Production and staging credentials must be environment secrets protected by
 branch rules, never repository secrets available to preview workflows.
 
 Cleanup removes the tunnel route and DNS record before deleting the namespace.

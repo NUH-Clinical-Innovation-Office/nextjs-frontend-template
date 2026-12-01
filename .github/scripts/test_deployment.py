@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from unittest.mock import patch
 
 from preview_identity import preview_identity
+import configmap_lock
 import tunnel_route
 
 
@@ -124,7 +125,7 @@ class TunnelRouteTest(unittest.TestCase):
             return {}
 
         lock = tunnel_route.tunnel_lock if locked else lambda *_args: nullcontext()
-        with patch.object(tunnel_route.subprocess, "run", side_effect=kubectl), \
+        with patch.object(configmap_lock.subprocess, "run", side_effect=kubectl), \
              patch.object(tunnel_route, "cloudflare_request", side_effect=request), \
              patch.object(tunnel_route, "tunnel_lock", side_effect=lock):
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -145,7 +146,7 @@ class TunnelRouteTest(unittest.TestCase):
         self.assertEqual(self.run_concurrent_updates(True), {"keep.test", "new.test"})
 
     def test_uncertain_update_retains_lock_instead_of_admitting_another_writer(self):
-        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        with patch.object(configmap_lock.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
             with self.assertRaisesRegex(RuntimeError, "uncertain"):
                 with tunnel_route.tunnel_lock("account", "tunnel"):
                     raise RuntimeError("uncertain write outcome")
@@ -153,22 +154,22 @@ class TunnelRouteTest(unittest.TestCase):
 
     def test_unconfirmed_tunnel_removal_retains_the_lock(self):
         response = {"config": self.config}
-        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+        with patch.object(configmap_lock.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
              patch.object(tunnel_route, "cloudflare_request", side_effect=[response, {}, response]):
             with self.assertRaisesRegex(RuntimeError, "still reports"):
                 tunnel_route.update_route("account", "tunnel", "token", "remove.test")
         self.assertEqual(run.call_count, 1)
 
     def test_failed_helm_command_releases_deployment_lock(self):
-        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        with patch.object(configmap_lock.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
             with self.assertRaisesRegex(RuntimeError, "Helm failed"):
-                with tunnel_route.configmap_lock("test-lock", "locks", 1):
+                with configmap_lock.configmap_lock("test-lock", "locks", 1):
                     raise RuntimeError("Helm failed")
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args.args[0][1:6], ["delete", "configmap", "test-lock", "-n", "locks"])
 
     def test_lock_contention_times_out_without_writing_or_deleting(self):
-        with patch.object(tunnel_route.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stderr="AlreadyExists")) as run:
+        with patch.object(configmap_lock.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stderr="AlreadyExists")) as run:
             with self.assertRaises(TimeoutError):
                 with tunnel_route.tunnel_lock("account", "tunnel", timeout=0):
                     self.fail("acquired an existing lock")

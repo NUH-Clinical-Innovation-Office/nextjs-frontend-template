@@ -406,9 +406,9 @@ This template includes GitHub Actions workflows for:
 - **CI Pipeline** (`ci.yml`) — Runs on push to any branch: lint, test, knip, security scan, Docker build/push, then routes to the appropriate deploy workflow (feature, staging, or staging → production)
 - **Staging deployment** (`staging-deploy.yml`) — Deployed automatically as part of the CI pipeline after a successful main-branch push
 - **Production deployment** (`production-deploy.yml`) — Triggered by the CI pipeline after staging succeeds; gated by the `production` GitHub Environment and requires manual approval before it can run
-- **Production rollback** (`production-rollback.yml`) — Manual rollback to a specified previously deployed Helm revision with an available image
-- **Staging rollback** (`staging-rollback.yml`) — Manual rollback to a specified previously deployed Helm revision with an available image
-- **Feature branch deployment** (`feature-deploy.yml`) — Automatic preview deployments for non-main branches
+- **Production rollback** (`production-rollback.yml`) — Manual rollback to a verified Helm revision with an available pinned image digest
+- **Staging rollback** (`staging-rollback.yml`) — Manual rollback to a verified Helm revision with an available pinned image digest
+- **Feature branch deployment** (`feature-deploy.yml`) — Preview deployments for non-main branches after preview infrastructure is enabled
 - **Feature cleanup** (`feature-cleanup.yml`) — Auto-cleanup when feature branches are deleted
 - **Image cleanup** (`image-cleanup.yml`) — Weekly cleanup of old container images (Sundays 2 AM UTC)
 

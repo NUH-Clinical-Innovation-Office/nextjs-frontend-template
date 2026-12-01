@@ -77,8 +77,8 @@ Feature inventory for this Next.js frontend template. Codebase is the source of 
 | Feature branch cleanup | stable | Automatic teardown when branches are deleted |
 | Staging deployment | stable | Auto-deploy to staging on merge to main |
 | Production deployment | stable | Manual-approval production deploys |
-| Staging rollback | stable | Restore a specified previously deployed Helm revision |
-| Production rollback | stable | Restore a specified previously deployed Helm revision |
+| Staging rollback | stable | Restore a verified Helm revision with a pinned image digest |
+| Production rollback | stable | Restore a verified Helm revision with a pinned image digest |
 | Container image cleanup | stable | Prunes eligible commit-tagged versions after checking live and rollback images |
 | Multi-arch Docker builds | stable | Builds for linux/amd64 and linux/arm64 |
 | GHCR container registry | stable | Images pushed to GitHub Container Registry |

@@ -19,7 +19,7 @@ jobs:
     name: Rollback Production
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 23
     concurrency:
       group: production-deployment
       cancel-in-progress: false
@@ -72,11 +72,6 @@ jobs:
           NAMESPACE: ${{ github.event.repository.name }}
         run: python3 .github/scripts/deployment_lock.py production bash .github/scripts/rollback_release.sh
 
-      - name: Verify rollback
+      - name: Show restored revision
         run: |
-          kubectl rollout status deployment/nextjs-app -n ${{ github.event.repository.name }} --timeout=1m
-
-          echo ""
-          echo "Rollback completed successfully!"
-          echo "Current revision:"
           helm list -n ${{ github.event.repository.name }}

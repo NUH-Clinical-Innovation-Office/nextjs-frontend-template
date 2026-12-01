@@ -9,24 +9,28 @@ SCRIPT = Path(__file__).with_name("rollback_release.sh").resolve()
 
 
 class RollbackTest(unittest.TestCase):
-    def run_rollback(self, revision, image_available):
+    def run_rollback(self, revision, image_available, verified=True, pinned=True):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             helm = directory / "helm"
             helm.write_text("""#!/bin/sh
 case "$1" in
   history)
-    printf '%s\n' '[{"revision":1,"status":"deployed"},{"revision":2,"status":"failed"}]' ;;
+    printf '%s\n' '[{"revision":1,"status":"superseded"},{"revision":2,"status":"failed"}]' ;;
   get)
-    printf '%s\n' '  image: "ghcr.io/org/app:main-example"' ;;
+    printf '%s\n' '  image: "ghcr.io/org/app:main-example'"$IMAGE_DIGEST"'"' ;;
+  status)
+    printf '%s\n' '{"version":3,"info":{"status":"deployed"}}' ;;
   rollback)
     printf '%s\n' "$*" > "$ROLLBACK_RESULT" ;;
   *) exit 1 ;;
 esac
 """)
+            kubectl = directory / "kubectl"
+            kubectl.write_text('#!/bin/sh\n[ "$1" != get ] || printf "%s" "$ROLLOUT_VERIFIED"\n')
             docker = directory / "docker"
             docker.write_text('#!/bin/sh\n[ "$IMAGE_AVAILABLE" = true ]\n')
-            for command in (helm, docker):
+            for command in (helm, kubectl, docker):
                 command.chmod(0o755)
 
             output = directory / "rollback.log"
@@ -37,6 +41,8 @@ esac
                     "ROLLBACK_RESULT": str(output), "GITHUB_REPOSITORY": "Org/App",
                     "REVISION": str(revision), "NAMESPACE": "app",
                     "IMAGE_AVAILABLE": "true" if image_available else "false",
+                    "ROLLOUT_VERIFIED": "true" if verified else "",
+                    "IMAGE_DIGEST": f"@sha256:{'a' * 64}" if pinned else "",
                 },
             )
             return result, output.read_text() if output.exists() else ""
@@ -52,3 +58,15 @@ esac
                 result, rollback = self.run_rollback(revision, image_available)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(rollback, "")
+
+    def test_rejects_superseded_revision_without_verified_rollout(self):
+        result, rollback = self.run_rollback(1, image_available=True, verified=False)
+        self.assertIn("verified rollout", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(rollback, "")
+
+    def test_rejects_legacy_tag_only_revision(self):
+        result, rollback = self.run_rollback(1, image_available=True, pinned=False)
+        self.assertIn("pinned image digest", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(rollback, "")

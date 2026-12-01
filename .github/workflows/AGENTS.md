@@ -61,7 +61,7 @@ Dockerfile take the version as an input, so it stays correct everywhere.
 
 ## Feature Branch Deploys
 
-Each non-`main` branch gets its own preview:
+When `PREVIEW_DEPLOY_ENABLED=true`, each non-`main` branch gets its own preview:
 
 - `.github/scripts/preview_identity.py` derives bounded namespace, release, and
   hostname names from the full repository and branch. Deploy and cleanup call the
@@ -91,8 +91,11 @@ for the environment setup and RBAC. Preview jobs receive explicitly mapped
 `PREVIEW_*` credentials. Only read-scoped build and preview credentials belong
 in repository or organization secrets accessible from feature branches.
 
-Docker publishes an OCI index. Scan both Linux platform digests, then pin the
-scanned index digest in each Helm deployment. Deployments and rollbacks take a
+Docker publishes an OCI index. Main builds publish to the stable package with
+a credential from the protected `stable-registry` environment. Branch builds
+publish to the `-preview` package. Scan both Linux platform digests, then pin
+the scanned index digest in each Helm deployment. Stable jobs mark verified
+Helm revisions for rollback after the Kubernetes rollout succeeds. Deployments and rollbacks take a
 repository and environment lock in `github-deploy-locks` before changing Helm
 state. Registry retention takes the same locks while reading current workloads
 and Helm revisions and pruning eligible versions. See the retention section

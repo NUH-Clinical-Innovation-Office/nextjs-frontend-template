@@ -29,8 +29,8 @@ in the production image.
   Next.js CLI executes on Bun rather than Node. Dropping that flag silently
   falls back to Node, which is why the prefix must stay on any new script that
   invokes `next`.
-- The Docker build uses `dhi.io/bun:1.4-debian-dev` for builds and
-  `dhi.io/bun:1.4-debian` for the non-root runtime, which starts the standalone
+- The Docker build uses `dhi.io/bun:1.4-alpine-dev` for builds and
+  `dhi.io/bun:1.4-alpine` for the non-root runtime, which starts the standalone
   build with `bun start.mjs`. The entrypoint loads Vault JSON before importing
   `server.js`.
 - DHI runtime images run as UID 65532 and do not include a shell or package
@@ -43,7 +43,7 @@ in the production image.
   local Bun version. CI parses it, passes it as the `BUN_VERSION` Docker build
   arg, and derives the compatible `DHI_BUN_TAG` series tag, because DHI does
   not publish every upstream patch version.
-- Bun 1.4.0 is a hard floor, not a preference (the repo currently pins 1.4.2).
+- Bun 1.4.0 is the minimum supported version.
   Bun 1.3.14 segfaults during `next build` (exit 139, then `SIGILL`) because of
   a napi threadsafe-function use-after-free in the next-swc/Turbopack bindings.
   See [oven-sh/bun#36866](https://github.com/oven-sh/bun/issues/36866), fixed
@@ -112,11 +112,9 @@ Components follow Atomic Design under `src/components/` (`atoms/`, `molecules/`,
 
 ### Environment Variables
 
-- Validated at runtime with Zod schemas in `src/lib/env.ts`.
-- Client variables are prefixed `NEXT_PUBLIC_` and are exposed to the browser.
-  Server variables have no prefix and stay server-side.
-- Read them via `import { env } from '@/lib/env'`. Reaching for `process.env`
-  directly bypasses validation and typing.
+- Read server values through `@/lib/env`. Zod validates them at runtime.
+- Read browser-safe `NEXT_PUBLIC_` values through `@/lib/public-env`. Next.js
+  inlines these variables when building the browser bundle.
 
 ### Path Aliases
 

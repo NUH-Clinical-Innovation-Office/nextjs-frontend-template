@@ -65,60 +65,25 @@ This setup enables:
 
 ## 🏗️ Architecture
 
-### Deployment Flow
-
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│                            GitHub Actions Workflow                       │
-│                                                                          │
-│  1. Code Push ──▶ 2. Build & Test ──▶ 3. Build Docker ──▶ 4. Deploy K8s  │
-└────────────────────────────────────┬─────────────────────────────────────┘
-                                     │
-                                     ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           Kubernetes Cluster (K3s)                       │
-│                                                                          │
-│     ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐      │
-│     │ Feature Branch  │   │ Feature Branch  │   │ Feature Branch  │      │
-│     │   Namespace A   │   │   Namespace B   │   │   Namespace C   │      │
-│     │  Port: 31000    │   │  Port: 31001    │   │  Port: 31002    │      │
-│     └────────┬────────┘   └────────┬────────┘   └────────┬────────┘      │
-│              │                     │                     │               │
-│              └─────────────────────┴─────────────────────┘               │
-│                                    │                                     │
-└────────────────────────────────────┼─────────────────────────────────────┘
-                                     │
-                                     ▼
-                        ┌──────────────────────────┐
-                        │   Cloudflare Tunnel      │
-                        │   (cloudflared daemon)   │
-                        └────────────┬─────────────┘
-                                     │
-                                     ▼
-                    ┌─────────────────────────────────────┐
-                    │          Cloudflare Network         │
-                    │                                     │
-                    │  Routes:                            │
-                    │  feature-a.domain.com ─▶ Port 3100  │
-                    │  feature-b.domain.com ─▶ Port 3101  │
-                    │  feature-c.domain.com ─▶ Port 3102  │
-                    └─────────────────────────────────────┘
-```
-
-### CI/CD Pipeline Flow
+GitHub Actions runs the quality checks, builds the image, and scans both Linux
+architectures. Staging and production use the stable GHCR package. Feature
+branches use the preview package and, when enabled, deploy to a dedicated
+cluster where Kubernetes assigns the NodePort.
 
 ```mermaid
 graph TD
-    A[Developer Pushes Code] --> B[GitHub Actions Triggered]
-    B --> C{Branch Type?}
-    C -->|Feature Branch| D[Allocate Port 3100-3200]
-    C -->|Main Branch| E[Deploy to Staging/Production]
-    D --> F[Build Docker Image]
-    E --> F
-    F --> G[Deploy to Kubernetes]
-    G --> H[Update Cloudflare Tunnel Routes]
-    H --> I[DNS Automatically Updated]
-    I --> J[Application Live at subdomain.yourdomain.com]
+    A[Push] --> B[Quality checks]
+    B --> C{Main branch?}
+    C -->|Yes| D[Publish to stable GHCR package]
+    C -->|No| E[Publish to preview GHCR package]
+    D --> F[Scan AMD64 and ARM64]
+    E --> G[Scan AMD64 and ARM64]
+    F --> H[Deploy scanned digest to staging]
+    H --> I[Deploy the same digest to production]
+    G --> J{Previews enabled?}
+    J -->|Yes| K[Deploy scanned digest to preview cluster]
+    K --> L[Read Kubernetes-assigned NodePort]
+    L --> M[Update preview tunnel and DNS]
 ```
 
 ---
@@ -406,6 +371,34 @@ binding after the scoped identities are working. Pause old tunnel writers
 before changing the lock namespace and verify no write is still in flight.
 Coordinate the lock namespace change with every repository sharing the tunnel.
 
+### Stable registry access
+
+The stable GHCR package is `ghcr.io/OWNER/REPOSITORY`. Branch builds publish
+to `ghcr.io/OWNER/REPOSITORY-preview` using their workflow token. In the stable
+package settings, disable inherited repository permissions and set this
+repository's **Manage Actions access** entry to **Read**. Remove any existing
+write or admin grants for this repository on the stable package. The scan,
+deploy, and rollback workflows use this read access.
+
+Create a `stable-registry` GitHub Environment restricted to branch `main`.
+Set the `STABLE_GHCR_USERNAME` environment variable and add the
+`STABLE_GHCR_PUBLISH_TOKEN` environment secret. Use a dedicated account with
+write access to the stable package and a classic token with `write:packages`.
+Keep the token in this environment. The preview workflow uses a separate
+package and does not need this credential.
+
+Complete the package permission change when switching to the new workflows.
+The old main workflow uses its default token to publish, so it cannot publish
+after its package access drops to Read.
+
+### Rollback targets
+
+The deploy job labels a Helm revision after Kubernetes confirms the rollout.
+The rollback job requires that label and the image digest saved in the revision,
+then verifies and labels the restored revision. Older unverified or tag-only
+revisions are ineligible. For those releases, redeploy a trusted image digest
+through the stable deployment flow to establish a verified revision.
+
 ## Registry retention
 
 Enable the weekly cleanup once staging, production, and preview deployments
@@ -424,14 +417,18 @@ Set the matching `RETENTION_PRODUCTION_KUBE_TOKEN`,
 for the corresponding `image-retention-reader` identities. These identities can
 list Helm release Secrets, so protect them as you would stable deploy credentials.
 
-Use the dry-run option on the workflow's manual dispatch to verify the plan
-after setting the repository variable `REGISTRY_RETENTION_ENABLED=true`.
-Scheduled runs delete eligible versions. Grant the repository's workflow token
-the package access required to delete versions. Cleanup preserves live and
+Add the `REGISTRY_RETENTION_TOKEN` environment secret. Use a dedicated account
+with admin access to both GHCR packages and a classic token with
+`read:packages` and `delete:packages`. Keep the default repository workflow
+token at Read on the stable package.
+
+Run the workflow manually with `dry_run` selected and verify the plan for
+both packages. After reviewing the plan, set `REGISTRY_RETENTION_ENABLED=true`
+to allow deletion on scheduled and manual runs. Cleanup preserves live and
 Helm revision images, the newest three registry versions with `main-<sha>` tags,
 untagged versions, and versions with mutable tags. It only considers versions
 with commit tags that have been untouched for more than 31 days. All three
-cluster inventories must succeed before deletion.
+cluster inventories and both registry inventories must succeed before deletion.
 
 Use the repository workflows for deployments and rollbacks while cleanup is
 enabled. If you manage this package's images from another cluster, add that

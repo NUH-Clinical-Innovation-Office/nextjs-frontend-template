@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 
-from tunnel_route import configmap_lock
+from configmap_lock import configmap_lock
 
 
 def deployment_lock(scope, kubeconfig=None):
@@ -19,7 +19,6 @@ def deployment_lock(scope, kubeconfig=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--image")
     parser.add_argument("scope", choices=("production", "staging", "preview"))
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -27,11 +26,6 @@ def main():
         parser.error("missing deployment command")
 
     with deployment_lock(args.scope):
-        if args.image:
-            subprocess.run(
-                ["docker", "buildx", "imagetools", "inspect", args.image],
-                stdout=subprocess.DEVNULL, check=True, timeout=30,
-            )
         subprocess.run(args.command, check=True)
 
 

@@ -1,6 +1,12 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
 test.use({ colorScheme: 'light' });
+
+async function openInteractiveShowcases(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+}
 
 test('theme toggle supports keyboard input and remembers the selected theme', async ({ page }) => {
   await page.goto('/');
@@ -17,8 +23,7 @@ test('theme toggle supports keyboard input and remembers the selected theme', as
 });
 
 test('tabs and form controls update after hydration', async ({ page }) => {
-  await page.goto('/');
-  await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+  await openInteractiveShowcases(page);
   await page.getByRole('tab', { name: 'Records', exact: true }).click();
   await expect(page.getByRole('tabpanel')).toHaveText('Medical records content');
   await page.getByRole('combobox').click();
@@ -34,8 +39,7 @@ test('tabs and form controls update after hydration', async ({ page }) => {
 });
 
 test('slider keeps focus through consecutive keyboard adjustments', async ({ page }) => {
-  await page.goto('/');
-  await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+  await openInteractiveShowcases(page);
   const slider = page.getByRole('slider');
   await slider.focus();
   await page.keyboard.press('ArrowRight');
@@ -45,8 +49,7 @@ test('slider keeps focus through consecutive keyboard adjustments', async ({ pag
 });
 
 test('progress exposes its current value to assistive technology', async ({ page }) => {
-  await page.goto('/');
-  await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+  await openInteractiveShowcases(page);
   const progress = page.getByRole('progressbar');
   await expect(progress).toHaveAttribute('aria-valuenow', '45');
   await page.getByRole('button', { name: '+10%', exact: true }).click();
@@ -68,16 +71,14 @@ test.describe('Singapore locale', () => {
         },
       });
     }, Date.parse('2026-01-01T00:01:00Z'));
-    await page.goto('/');
-    await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+    await openInteractiveShowcases(page);
     await expect(page.getByText(/^Selected:/)).toBeVisible();
     await page.getByRole('button', { name: 'Go to the next month' }).click();
   });
 });
 
 test('dialog opens, saves preferences, and closes with Escape', async ({ page }) => {
-  await page.goto('/');
-  await page.getByLabel('Interactive showcases').scrollIntoViewIfNeeded();
+  await openInteractiveShowcases(page);
   const trigger = page.getByRole('button', { name: 'Open Dialog', exact: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: 'Update consent preferences' });
