@@ -95,10 +95,15 @@ jobs:
           APP_NAMESPACE: ${{ github.event.repository.name }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
+          REGISTRY_RETENTION_ENABLED: ${{ vars.REGISTRY_RETENTION_ENABLED == 'true' }}
         run: |
           export IMAGE_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY,,}"
-          python3 .github/scripts/deployment_lock.py production \
+          if [[ "$REGISTRY_RETENTION_ENABLED" == "true" ]]; then
+            python3 .github/scripts/deployment_lock.py production \
+              bash .github/scripts/deploy_release.sh production nextjs-app "$APP_NAMESPACE"
+          else
             bash .github/scripts/deploy_release.sh production nextjs-app "$APP_NAMESPACE"
+          fi
 
       - name: Read allocated service port
         id: allocate-port
@@ -120,7 +125,6 @@ jobs:
           CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
           TUNNEL_HOSTNAME: ${{ github.event.repository.name }}.${{ vars.CLOUDFLARE_DOMAIN }}
           TUNNEL_SERVICE: http://localhost:${{ steps.allocate-port.outputs.PORT }}
-          TUNNEL_LOCK_NAMESPACE: github-deploy-locks
         run: python3 .github/scripts/tunnel_route.py
 
       - name: Create Cloudflare DNS record

@@ -70,7 +70,13 @@ jobs:
         env:
           REVISION: ${{ inputs.revision }}
           NAMESPACE: ${{ github.event.repository.name }}-staging
-        run: python3 .github/scripts/deployment_lock.py staging bash .github/scripts/rollback_release.sh
+          REGISTRY_RETENTION_ENABLED: ${{ vars.REGISTRY_RETENTION_ENABLED == 'true' }}
+        run: |
+          if [[ "$REGISTRY_RETENTION_ENABLED" == "true" ]]; then
+            python3 .github/scripts/deployment_lock.py staging bash .github/scripts/rollback_release.sh
+          else
+            bash .github/scripts/rollback_release.sh
+          fi
 
       - name: Show restored revision
         run: |

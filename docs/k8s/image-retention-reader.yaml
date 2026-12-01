@@ -1,4 +1,4 @@
-# Apply to each stable namespace after its deployer manifest.
+# Create github-deploy-locks first, then apply for each stable app namespace.
 # Replace APP_NAMESPACE with the pre-provisioned namespace.
 apiVersion: v1
 kind: ServiceAccount
@@ -21,6 +21,16 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs", "cronjobs"]
     verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: image-retention-lock
+  namespace: github-deploy-locks
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -48,4 +58,18 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: cloudflare-tunnel-lock
+  name: image-retention-lock
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: github-deployer-image-retention-lock-APP_NAMESPACE
+  namespace: github-deploy-locks
+subjects:
+  - kind: ServiceAccount
+    name: github-deployer
+    namespace: APP_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: image-retention-lock
