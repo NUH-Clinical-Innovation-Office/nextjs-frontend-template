@@ -115,6 +115,7 @@ jobs:
           IMAGE_NAME_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           NAMESPACE="${{ steps.branch-name.outputs.NAMESPACE }}"
 
+          # Helm 4 defaults to server-side apply, which requires namespace patch permission.
           helm upgrade --install ${{ steps.branch-name.outputs.RELEASE }} ./helm/nextjs-app \
             -n "$NAMESPACE" \
             --create-namespace \
@@ -122,7 +123,8 @@ jobs:
             --set image.tag=${{ inputs.image_tag }} \
             --set "image.repository=${{ env.REGISTRY }}/${IMAGE_NAME_LOWER}" \
             --set service.nodePort=0 \
-            --wait \
+            --server-side=false \
+            --wait=legacy \
             --timeout 10m
 
       - name: Show failed deployment status

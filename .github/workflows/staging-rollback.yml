@@ -138,7 +138,7 @@ jobs:
           RELEASE_NAME="nextjs-app"
 
           echo "Rolling back to previous revision"
-          helm rollback "$RELEASE_NAME" -n "$NAMESPACE" --wait --timeout 10m
+          helm rollback "$RELEASE_NAME" -n "$NAMESPACE" --server-side=false --wait=legacy --timeout 10m
 
       - name: Verify rollback
         run: |

@@ -113,7 +113,8 @@ jobs:
             -f ./helm/nextjs-app/values-production.yaml \
             --set image.tag=${{ inputs.image_tag }} \
             --set "image.repository=${{ env.REGISTRY }}/${IMAGE_NAME_LOWER}" \
-            --wait \
+            --server-side=false \
+            --wait=legacy \
             --timeout 10m
 
       - name: Verify deployment
