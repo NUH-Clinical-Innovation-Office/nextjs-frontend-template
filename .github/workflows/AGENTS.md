@@ -95,11 +95,10 @@ Docker publishes an OCI index. Main builds publish to the stable package with
 a credential from the protected `stable-registry` environment. Branch builds
 publish to the `-preview` package. Scan both Linux platform digests, then pin
 the scanned index digest in each Helm deployment. Stable jobs mark verified
-Helm revisions for rollback after the Kubernetes rollout succeeds. Deployments and rollbacks take a
-repository and environment lock in `github-deploy-locks` before changing Helm
-state. Registry retention takes the same locks while reading current workloads
-and Helm revisions and pruning eligible versions. See the retention section
-of `docs/cloudflare-github-setup.md` when configuring or recovering cleanup.
+Helm revisions for rollback after the Kubernetes rollout succeeds. Stable
+deployments and rollbacks take the Helm lock when `REGISTRY_RETENTION_ENABLED`
+enables deletion. See the retention section of `docs/cloudflare-github-setup.md`
+when configuring or recovering cleanup.
 
 ## Conventions
 

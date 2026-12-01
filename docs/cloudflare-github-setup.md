@@ -261,13 +261,11 @@ sudo journalctl -u cloudflared -f
 
 Pre-create both application namespaces with an administrator identity. Configure
 each environment with its own deployer ServiceAccount. The Role allows Helm to
-manage chart resources and release Secrets in that application namespace. The
-shared lock Role allows ConfigMap operations in a dedicated coordination
-namespace. Keep application data out of that namespace.
+manage chart resources and release Secrets in that application namespace. A
+separate Role grants ConfigMap access in `default` for Cloudflare tunnel locks.
 
 ```bash
 REPO_NAME=your-repository-name
-kubectl create namespace github-deploy-locks
 
 for app_namespace in "$REPO_NAME-staging" "$REPO_NAME"; do
   kubectl create namespace "$app_namespace"
@@ -403,8 +401,10 @@ through the stable deployment flow to establish a verified revision.
 
 Enable the weekly cleanup once staging, production, and preview deployments
 use the new workflows and any legacy previews on the stable cluster are gone.
-Apply [the stable reader](k8s/image-retention-reader.yaml) to each of the two
-stable app namespaces after applying its deployer manifest. Replace
+Create the `github-deploy-locks` namespace on the stable cluster. Apply
+[the stable reader](k8s/image-retention-reader.yaml) to each of the two
+stable app namespaces after applying its deployer manifest. It grants lock access
+to the deployer and retention reader. Replace
 `APP_NAMESPACE` as in the stable setup. Apply
 [the preview reader](k8s/preview-image-retention-reader.yaml) to the dedicated
 preview cluster after the preview deployer manifest.
@@ -423,8 +423,10 @@ with admin access to both GHCR packages and a classic token with
 token at Read on the stable package.
 
 Run the workflow manually with `dry_run` selected and verify the plan for
-both packages. After reviewing the plan, set `REGISTRY_RETENTION_ENABLED=true`
-to allow deletion on scheduled and manual runs. Cleanup preserves live and
+both packages. Wait for any in-flight deployments and rollbacks to finish, then
+set `REGISTRY_RETENTION_ENABLED=true` as a repository variable to enable deletion
+and require stable deployments and rollbacks to take the same locks. Use the
+repository value across environments. Cleanup preserves live and
 Helm revision images, the newest three registry versions with `main-<sha>` tags,
 untagged versions, and versions with mutable tags. It only considers versions
 with commit tags that have been untouched for more than 31 days. All three
@@ -541,9 +543,9 @@ so the new cleanup workflow deliberately leaves them alone.
 
 Every tunnel update and removal runs through `.github/scripts/tunnel_route.py`.
 The helper locks each tunnel while reading and writing its configuration. It
-uses a ConfigMap in `github-deploy-locks` for staging and production and in
-`default` on the dedicated preview cluster. All writers for the same tunnel
-must use the same cluster and namespace.
+uses a ConfigMap in `default` on the stable or dedicated preview cluster. All
+writers for the same tunnel must use the same cluster and namespace. Coordinate
+the switch back to `default` if any writers already use `github-deploy-locks`.
 
 Update every repository writing to the same tunnel to use this helper and the same
 cluster. GitHub concurrency groups alone cannot coordinate different repositories.
