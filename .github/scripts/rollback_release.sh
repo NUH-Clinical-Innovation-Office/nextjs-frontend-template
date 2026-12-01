@@ -22,7 +22,7 @@ fi
 
 verified=$(kubectl get secret "sh.helm.release.v1.$release.v$REVISION" -n "$NAMESPACE" \
   -o "jsonpath={.metadata.labels.$rollout_label}")
-if [[ "$verified" != true ]]; then
+if [[ "$verified" != "$REVISION" ]]; then
   echo "::error::Select a revision with a verified rollout"
   exit 1
 fi

@@ -9,7 +9,7 @@ SCRIPT = Path(__file__).with_name("rollback_release.sh").resolve()
 
 
 class RollbackTest(unittest.TestCase):
-    def run_rollback(self, revision, image_available, verified=True, pinned=True):
+    def run_rollback(self, revision, image_available, verified_revision="1", pinned=True):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             helm = directory / "helm"
@@ -41,7 +41,7 @@ esac
                     "ROLLBACK_RESULT": str(output), "GITHUB_REPOSITORY": "Org/App",
                     "REVISION": str(revision), "NAMESPACE": "app",
                     "IMAGE_AVAILABLE": "true" if image_available else "false",
-                    "ROLLOUT_VERIFIED": "true" if verified else "",
+                    "ROLLOUT_VERIFIED": verified_revision,
                     "IMAGE_DIGEST": f"@sha256:{'a' * 64}" if pinned else "",
                 },
             )
@@ -60,7 +60,7 @@ esac
                 self.assertEqual(rollback, "")
 
     def test_rejects_superseded_revision_without_verified_rollout(self):
-        result, rollback = self.run_rollback(1, image_available=True, verified=False)
+        result, rollback = self.run_rollback(1, image_available=True, verified_revision="")
         self.assertIn("verified rollout", result.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(rollback, "")
@@ -69,4 +69,9 @@ esac
         result, rollback = self.run_rollback(1, image_available=True, pinned=False)
         self.assertIn("pinned image digest", result.stdout)
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(rollback, "")
+
+    def test_rejects_rollout_label_inherited_from_another_revision(self):
+        result, rollback = self.run_rollback(1, image_available=True, verified_revision="2")
+        self.assertIn("verified rollout", result.stdout)
         self.assertEqual(rollback, "")
