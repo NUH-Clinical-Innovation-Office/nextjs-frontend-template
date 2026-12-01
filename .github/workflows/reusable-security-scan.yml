@@ -52,11 +52,25 @@ jobs:
             [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest]
             | if length == 1 then .[0] else error("expected one platform manifest") end
             | select(test("^sha256:[a-f0-9]{64}$"))' <<< "$MANIFEST")
-          echo "ref=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"
-          docker pull --platform "linux/$ARCH" "$IMAGE@$DIGEST"
+          REF="$IMAGE@$DIGEST"
+          docker pull --platform "linux/$ARCH" "$REF"
+
+          # DHI reports ID=dhi, which Trivy does not recognise as Alpine.
+          # Read the release from the image without running a foreign binary.
+          CONTAINER=$(docker create --platform "linux/$ARCH" "$REF")
+          trap 'docker rm "$CONTAINER" >/dev/null' EXIT
+          OS_RELEASE=$(docker cp "$CONTAINER:/etc/os-release" - | tar -xOf - os-release)
+          if grep -Eq '^ID_LIKE="?alpine"?$' <<< "$OS_RELEASE"; then
+            VERSION=$(sed -nE 's/^VERSION_ID="?([0-9]+\.[0-9]+)(\.[0-9]+)?"?$/\1/p' <<< "$OS_RELEASE")
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]
+            echo "distro=alpine/$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
 
       - name: Scan image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_DISTRO: ${{ steps.image.outputs.distro }}
         with:
           image-ref: ${{ steps.image.outputs.ref }}
           format: "table"
