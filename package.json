@@ -52,7 +52,7 @@
     "@commitlint/config-conventional": "^21.2.4",
     "@happy-dom/global-registrator": "^21.0.4",
     "@next/bundle-analyzer": "^16.4.6",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@tailwindcss/postcss": "^4.3.3",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
