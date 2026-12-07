@@ -59,7 +59,7 @@ jobs:
         if: ${{ steps.branch-check.outputs.deleted == 'true' }}
         uses: azure/setup-helm@v5
         with:
-          version: "v4.3.2"
+          version: "v4.3.3"
 
       - name: Setup Kubernetes config
         if: ${{ steps.branch-check.outputs.deleted == 'true' }}
